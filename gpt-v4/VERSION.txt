@@ -1,0 +1,9 @@
+Version: v4
+Base: gpt-v3.8 (preserved without changes).
+Created: 2026-10-05
+Upload main file: gpt-v4.ino
+Changes: safe stop snapshots and immediate failsafe; mandatory valid calibration;
+enabled ADC with timeout; fixed-point time-normalized PD; trusted fast dash bridge;
+consistent reacquisition and intersection guards; two-sided search sweep;
+expanded native regression and end-to-end control tests.
+Status: development candidate. Hardware/track validation required before racing.
