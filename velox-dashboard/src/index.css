@@ -1,0 +1,57 @@
+@import "tailwindcss";
+@import "@fontsource/space-grotesk/400.css";
+@import "@fontsource/space-grotesk/500.css";
+@import "@fontsource/space-grotesk/600.css";
+@import "@fontsource/space-grotesk/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+
+@theme {
+  --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-velox-bg: #090d12;
+  --color-velox-surface: #0f151e;
+  --color-velox-elevated: #161f2b;
+  --color-velox-border: #222e3d;
+  --color-velox-accent: #14e0c8;
+  --color-velox-amber: #f59e0b;
+  --color-velox-danger: #ef4444;
+  --color-velox-ok: #22c55e;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #090d12;
+    color: #e6edf5;
+    font-family: "Space Grotesk", system-ui, sans-serif;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Precision dark scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #090d12;
+}
+::-webkit-scrollbar-thumb {
+  background: #233041;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #33465e;
+}
+
+/* Subtle range slider styling */
+input[type="range"] {
+  accent-color: #14e0c8;
+}

@@ -1,0 +1,50 @@
+[
+  {
+    "id": "lap-seed-1",
+    "date": "2026-09-27T14:20:00.000Z",
+    "trackId": "pist-1-fibonacci",
+    "trackName": "Pist 1 — Fibonacci (200×280 cm)",
+    "lapTimeMs": 16840,
+    "firmware": "ATLAS_Takim (27 Eyl)",
+    "velocityPwm": 80,
+    "impellerPwm": 180,
+    "kp": 0.05,
+    "kd": 0.35,
+    "batteryVoltage": 8.32,
+    "batteryType": "2S",
+    "status": "CLEAN",
+    "notes": "Kesikli çizgi düzeltmesi sonrası ilk temiz referans turu. Sağ üst 55.7 mm boşluk pürüzsüz geçildi."
+  },
+  {
+    "id": "lap-seed-2",
+    "date": "2026-09-27T14:42:00.000Z",
+    "trackId": "pist-1-fibonacci",
+    "trackName": "Pist 1 — Fibonacci (200×280 cm)",
+    "lapTimeMs": 13920,
+    "firmware": "ATLAS_Takim (27 Eyl)",
+    "velocityPwm": 100,
+    "impellerPwm": 200,
+    "kp": 0.05,
+    "kd": 0.35,
+    "batteryVoltage": 8.26,
+    "batteryType": "2S",
+    "status": "CLEAN",
+    "notes": "Taban hız 100 PWM, türbin 200 PWM. İki loop kesişimi 50 ms hold ile hatasız geçildi."
+  },
+  {
+    "id": "lap-seed-3",
+    "date": "2026-09-27T15:08:00.000Z",
+    "trackId": "pist-1-fibonacci",
+    "trackName": "Pist 1 — Fibonacci (200×280 cm)",
+    "lapTimeMs": 11480,
+    "firmware": "ATLAS_Takim (27 Eyl)",
+    "velocityPwm": 130,
+    "impellerPwm": 205,
+    "kp": 0.055,
+    "kd": 0.42,
+    "batteryVoltage": 8.21,
+    "batteryType": "2S",
+    "status": "CLEAN",
+    "notes": "Üst-orta 90° köşede hafif dışa açılma ama hızlı toparlama. KD=0.42 zigzag salınımını azalttı."
+  }
+]
