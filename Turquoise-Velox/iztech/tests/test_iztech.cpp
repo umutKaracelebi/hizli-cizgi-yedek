@@ -258,9 +258,29 @@ static void testFinishTriggerAndStages() {
   stepOnce();
   stepOnce();
   CHECK(sprintPhase == PHASE_SPRINT && outputPWML == outputPWMR, "2-frame white glitch ignored, stays straight");
+  // Line return resets white confirm counter & suppresses derivative kick after brief white bounce!
+  setPat("..........##....");  // off-center return (+3000 error)
+  stepOnce();
+  CHECK(allWhiteConfirmCount == 0 && sprintPhase == PHASE_SPRINT && filteredDeltaError == 0,
+        "Line return after brief white bounce suppresses derivative kick (filteredDeltaError==0)");
   setPat(".......##.......");
   stepOnce();
-  CHECK(allWhiteConfirmCount == 0 && sprintPhase == PHASE_SPRINT, "Line return resets white confirm counter");
+  CHECK(filteredDeltaError != 0, "Subsequent frame after reacquire resumes normal D-term tracking");
+
+  // Also verify off-center launch (frame 1 after runInit) has zero derivative kick!
+  {
+    setupCal();
+    velocityPWM = 210;
+    runInit();
+    setPat("......##........");  // off-center at launch
+    stepOnce();
+    CHECK(filteredDeltaError == 0, "Off-center launch frame 1 has zero derivative kick");
+  }
+  setupCal();
+  velocityPWM = 210;
+  runInit();
+  setPat(".......##.......");
+  for (int k = 0; k < 250; k++) stepOnce();
 
   // Perpendicular finish bar (all 16 black) -> drives dead straight!
   setPat("################");
@@ -357,6 +377,77 @@ static void testMebstartAndSafety() {
   TestBoard::adcStuck = true;
   stepOnce();
   CHECK(sensorReadFault && !isRunning && !TestBoard::motorDriverEnabled, "ADC fault cuts motors immediately");
+
+  // Prevacuum t=1000ms boundary EMI glitch & late-prevacuum STOP tests
+  {
+    setupCal();
+    velocityPWM = BASE_VELOCITY_PWM;
+    static bool launchedAfterGlitch = false;
+    static bool impOverLimit = false;
+    launchedAfterGlitch = false;
+    impOverLimit = false;
+
+    TestBoard::setMebstartActive(false);
+    TestBoard::stopAtUs = 3000000ULL;
+    TestBoard::pollAdvanceUs = 100;
+    TestBoard::clockPollHook = []() {
+      const uint64_t ms = TestBoard::nowUs / 1000ULL;
+      setPat(".......##.......");
+      if (OCR2A > IMPELLER_RUN_PWM) impOverLimit = true;
+      if (ms < 80) { TestBoard::setMebstartActive(false); return; }
+      if (ms >= 1135 && ms < 1145) { TestBoard::setMebstartActive(false); return; }
+      if (ms < 1400) {
+        TestBoard::setMebstartActive(true);
+        if (ms > 1250 && isRunning && TestBoard::motorDriverEnabled && OCR2A == IMPELLER_RUN_PWM) {
+          launchedAfterGlitch = true;
+        }
+        return;
+      }
+      throw SimStopException{};
+    };
+    try { run(); } catch (const SimStopException &) {}
+    TestBoard::clockPollHook = 0;
+    CHECK(launchedAfterGlitch && !impOverLimit,
+          "IZTECH: 10ms EMI glitch at prevacuum t=1000ms rejected without lockout or impeller over-PWM");
+  }
+
+  {
+    setupCal();
+    isRunning = false;
+    velocityPWM = BASE_VELOCITY_PWM;
+    static bool launchedDuringLateStop = false;
+    static bool sawLateCancel = false;
+    static bool launchedOnRetry = false;
+    launchedDuringLateStop = false;
+    sawLateCancel = false;
+    launchedOnRetry = false;
+
+    TestBoard::setMebstartActive(false);
+    TestBoard::stopAtUs = 4500000ULL;
+    TestBoard::pollAdvanceUs = 100;
+    TestBoard::clockPollHook = []() {
+      const uint64_t ms = TestBoard::nowUs / 1000ULL;
+      setPat(".......##.......");
+      if (ms < 80) { TestBoard::setMebstartActive(false); return; }
+      if (ms < 1100) { TestBoard::setMebstartActive(true); return; }
+      if (ms < 1400) {
+        TestBoard::setMebstartActive(false);
+        if (isRunning) launchedDuringLateStop = true;
+        if (ms > 1250 && !TestBoard::motorDriverEnabled && OCR2A == 0) sawLateCancel = true;
+        return;
+      }
+      if (ms < 2800) {
+        TestBoard::setMebstartActive(true);
+        if (ms > 2600 && isRunning && TestBoard::motorDriverEnabled) launchedOnRetry = true;
+        return;
+      }
+      throw SimStopException{};
+    };
+    try { run(); } catch (const SimStopException &) {}
+    TestBoard::clockPollHook = 0;
+    CHECK(!launchedDuringLateStop && sawLateCancel && launchedOnRetry,
+          "IZTECH: late prevacuum STOP (<80ms left) cancels back to ARMED without RUN launch or lockout");
+  }
 }
 
 int main() {

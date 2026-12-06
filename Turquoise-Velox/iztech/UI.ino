@@ -69,7 +69,7 @@ void displayNumber(uint8_t number) {
 }
 
 void toggleLED_2() {
-  PINB |= 1 << PORTB5;
+  PINB = (1 << PORTB5);
 }
 
 void confirmAnimation(int _time, byte _cycles) {

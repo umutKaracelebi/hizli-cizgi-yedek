@@ -40,7 +40,7 @@ bool stopHighPending = false;
 int previousError = 0;
 int filteredDeltaError = 0;
 bool hasSeenLine = false;
-bool prevWideBar = false;
+bool resetDerivativeNext = true;
 byte allWhiteConfirmCount = 0;
 int brakeReversePeakPWM = 0;
 
@@ -85,7 +85,7 @@ void runInit() {
   previousError = 0;
   filteredDeltaError = 0;
   hasSeenLine = false;
-  prevWideBar = false;
+  resetDerivativeNext = true;
   allWhiteConfirmCount = 0;
   brakeReversePeakPWM = 0;
 
@@ -297,6 +297,7 @@ void updatePeriod() {
     outputPWMR = base;
     previousError = 0;
     filteredDeltaError = 0;
+    resetDerivativeNext = true;
     writeControlOutputs();
     return;
   }
@@ -312,7 +313,7 @@ void updatePeriod() {
     outputPWMR = base;
     previousError = 0;
     filteredDeltaError = 0;
-    prevWideBar = true;
+    resetDerivativeNext = true;
     writeControlOutputs();
     return;
   }
@@ -321,10 +322,10 @@ void updatePeriod() {
   const int error = (int)position - (int)LINE_CENTER_POSITION;
 
   int rawDelta = 0;
-  if (prevWideBar) {
+  if (resetDerivativeNext) {
     rawDelta = 0;
     filteredDeltaError = 0;
-    prevWideBar = false;
+    resetDerivativeNext = false;
   } else {
     rawDelta = error - previousError;
     filteredDeltaError = (filteredDeltaError + rawDelta) / 2;
@@ -405,15 +406,19 @@ void run() {
 
     // 2) ARMED: LED0 slow blink, SW1 (-10) / SW2 (+10) speed selection, await LOW START
     unsigned long lowSince = 0;
+    bool lowPending = false;
     bool armedBlink = false;
     unsigned long lastBlink = millis();
 
     while (true) {
       if (startSignalLow()) {
-        if (lowSince == 0) lowSince = millis();
+        if (!lowPending) {
+          lowPending = true;
+          lowSince = millis();
+        }
         if ((unsigned long)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
       } else {
-        lowSince = 0;
+        lowPending = false;
       }
 
       if ((unsigned long)(millis() - lastBlink) >= 500UL) {
@@ -428,14 +433,14 @@ void run() {
         while (readButton_1()) delay(10);
         delay(100);
         setLED_1(0);
-        lowSince = 0;
+        lowPending = false;
       } else if (readButton_2() && velocityPWM <= MAX_VELOCITY_PWM - VELOCITY_PWM_STEP) {
         setLED_1(1);
         velocityPWM += VELOCITY_PWM_STEP;
         while (readButton_2()) delay(10);
         delay(100);
         setLED_1(0);
-        lowSince = 0;
+        lowPending = false;
       }
     }
 
@@ -446,9 +451,10 @@ void run() {
 
     const unsigned long vacStart = millis();
     unsigned long highSince = 0;
+    bool highPending = false;
     bool cancelled = false;
 
-    while ((unsigned long)(millis() - vacStart) < START_IMPELLER_RAMP_TIME_MS) {
+    while ((unsigned long)(millis() - vacStart) < START_IMPELLER_RAMP_TIME_MS || highPending) {
       if (readButton_1() && readButton_2()) {
         requestStop(true);
         disableRobot();
@@ -456,17 +462,22 @@ void run() {
       }
 
       const unsigned long vacElapsed = millis() - vacStart;
-      setPWM_Impeller((int)(((uint32_t)IMPELLER_RUN_PWM * vacElapsed) / START_IMPELLER_RAMP_TIME_MS));
+      const unsigned long clampedElapsed =
+          (vacElapsed >= START_IMPELLER_RAMP_TIME_MS) ? START_IMPELLER_RAMP_TIME_MS : vacElapsed;
+      setPWM_Impeller((int)(((uint32_t)IMPELLER_RUN_PWM * clampedElapsed) / START_IMPELLER_RAMP_TIME_MS));
       setLED_2(((vacElapsed / 100UL) % 2UL) != 0);
 
       if (readStartIdle()) {
-        if (highSince == 0) highSince = millis();
+        if (!highPending) {
+          highPending = true;
+          highSince = millis();
+        }
         if ((unsigned long)(millis() - highSince) >= STOP_SIGNAL_CONFIRM_MS) {
           cancelled = true;
           break;
         }
       } else {
-        highSince = 0;
+        highPending = false;
       }
     }
 
@@ -480,7 +491,7 @@ void run() {
       continue;
     }
 
-    if (readStartIdle() || (readButton_1() && readButton_2())) {
+    if (readButton_1() && readButton_2()) {
       requestStop(true);
       disableRobot();
       return;

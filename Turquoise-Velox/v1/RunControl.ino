@@ -327,15 +327,19 @@ void run() {
 
     // 2) ARMED: LED0 slow blink, SW1/SW2 speed selection, await LOW START edge
     unsigned long lowSince = 0;
+    bool lowPending = false;
     bool armedBlink = false;
     unsigned long lastBlink = millis();
 
     while (true) {
       if (startSignalLow()) {
-        if (lowSince == 0) lowSince = millis();
+        if (!lowPending) {
+          lowPending = true;
+          lowSince = millis();
+        }
         if ((unsigned long)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
       } else {
-        lowSince = 0;
+        lowPending = false;
       }
 
       if ((unsigned long)(millis() - lastBlink) >= 500UL) {
@@ -350,14 +354,14 @@ void run() {
         while (readButton_1()) delay(10);
         delay(100);
         setLED_1(0);
-        lowSince = 0;
+        lowPending = false;
       } else if (readButton_2() && velocityPWM <= MAX_VELOCITY_PWM - VELOCITY_PWM_STEP) {
         setLED_1(1);
         velocityPWM += VELOCITY_PWM_STEP;
         while (readButton_2()) delay(10);
         delay(100);
         setLED_1(0);
-        lowSince = 0;
+        lowPending = false;
       }
     }
 
@@ -368,9 +372,10 @@ void run() {
 
     const unsigned long vacStart = millis();
     unsigned long highSince = 0;
+    bool highPending = false;
     bool cancelled = false;
 
-    while ((unsigned long)(millis() - vacStart) < START_IMPELLER_RAMP_TIME_MS) {
+    while ((unsigned long)(millis() - vacStart) < START_IMPELLER_RAMP_TIME_MS || highPending) {
       if (readButton_1() && readButton_2()) {
         requestStop(true);
         disableRobot();
@@ -378,17 +383,22 @@ void run() {
       }
 
       const unsigned long vacElapsed = millis() - vacStart;
-      setPWM_Impeller((int)(((uint32_t)IMPELLER_PWM * vacElapsed) / START_IMPELLER_RAMP_TIME_MS));
+      const unsigned long clampedElapsed =
+          (vacElapsed >= START_IMPELLER_RAMP_TIME_MS) ? START_IMPELLER_RAMP_TIME_MS : vacElapsed;
+      setPWM_Impeller((int)(((uint32_t)IMPELLER_PWM * clampedElapsed) / START_IMPELLER_RAMP_TIME_MS));
       setLED_2(((vacElapsed / 100UL) % 2UL) != 0);
 
       if (readStartIdle()) {
-        if (highSince == 0) highSince = millis();
+        if (!highPending) {
+          highPending = true;
+          highSince = millis();
+        }
         if ((unsigned long)(millis() - highSince) >= STOP_SIGNAL_CONFIRM_MS) {
           cancelled = true;
           break;
         }
       } else {
-        highSince = 0;
+        highPending = false;
       }
     }
 
@@ -402,8 +412,7 @@ void run() {
       continue;
     }
 
-    // Final edge guard so a STOP in the last <80 ms of prevacuum never launches into RUN
-    if (readStartIdle() || (readButton_1() && readButton_2())) {
+    if (readButton_1() && readButton_2()) {
       requestStop(true);
       disableRobot();
       return;

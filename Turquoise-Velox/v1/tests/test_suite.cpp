@@ -318,6 +318,37 @@ static void testGeometryAndLogReplay() {
     CHECK(trackState.mode == MODE_FOLLOW && outputPWML == 250 && outputPWMR < 0,
           "90-deg RIGHT arm frame 3 engages decisive corner carve (250 / negative inner)");
 
+    // Verify D-term resets ONLY on corner-carve entry frame (frame 3) and re-enables on frame 4+!
+    {
+      TrackState ts;
+      trackStateReset(ts);
+      setPatternADC(".......##.......");
+      readCalibratedSensors();
+      trackLogicStep(ts, extractSensorFrame(sensorValues));
+
+      setPatternADC(".......#########");
+      readCalibratedSensors();
+      const SensorFrame cf1 = extractSensorFrame(sensorValues);
+      TrackDecision d1 = trackLogicStep(ts, cf1);
+      TrackDecision d2 = trackLogicStep(ts, cf1);
+      TrackDecision d3 = trackLogicStep(ts, cf1);
+      setPatternADC("........########");
+      readCalibratedSensors();
+      const SensorFrame cf2 = extractSensorFrame(sensorValues);
+      TrackDecision d4 = trackLogicStep(ts, cf2);
+      TrackDecision d5 = trackLogicStep(ts, cf2);
+      CHECK(!d1.cornerCarveActive && d1.resetDerivative, "90-deg corner frame 1 holds with resetDerivative=true");
+      CHECK(!d2.cornerCarveActive && d2.resetDerivative, "90-deg corner frame 2 holds with resetDerivative=true");
+      CHECK(d3.cornerCarveActive && d3.resetDerivative, "90-deg corner frame 3 enters carve with resetDerivative=true");
+      CHECK(d4.cornerCarveActive && !d4.resetDerivative, "90-deg corner frame 4 keeps carve with D-term ACTIVE (resetDerivative=false)");
+      CHECK(d5.cornerCarveActive && !d5.resetDerivative, "90-deg corner frame 5+ keeps D-term ACTIVE (no counter stall)");
+    }
+
+    // Also verify updatePeriod() actually computes non-zero filteredDeltaError on frame 4 of corner carve
+    setPatternADC("........########");
+    stepControlLoop();  // frame 4 of corner carve (arm shifted right)
+    CHECK(filteredDeltaError != 0, "90-deg corner frame 4 computes active non-zero D-term in updatePeriod()");
+
     // Symmetric 90-deg LEFT corner arm [#########.......]
     setupNominalCalibration(true);
     velocityPWM = 210;
@@ -555,6 +586,87 @@ static void testMebstartAndSafety() {
   stepControlLoop();
   CHECK(sensorReadFault && !isRunning && !TestBoard::motorDriverEnabled,
         "Stuck ADC hardware fault triggers immediate motor cutoff");
+
+  // Prevacuum t=1000ms boundary EMI glitch & late-prevacuum STOP tests:
+  // 1) A brief 10ms HIGH EMI glitch straddling t=1000ms must NOT lock out the robot;
+  //    impeller must stay clamped <= IMPELLER_PWM and robot must launch cleanly into RUN.
+  {
+    setupNominalCalibration(true);
+    velocityPWM = BASE_VELOCITY_PWM;
+    static bool launchedAfterGlitch = false;
+    static bool impellerExceededLimit = false;
+    launchedAfterGlitch = false;
+    impellerExceededLimit = false;
+
+    TestBoard::setMebstartActive(false);  // 5V idle
+    TestBoard::stopAtUs = 3000000ULL;
+    TestBoard::pollAdvanceUs = 100;
+    TestBoard::clockPollHook = []() {
+      const uint64_t ms = TestBoard::nowUs / 1000ULL;
+      setPatternADC(".......##.......");
+      if (OCR2A > IMPELLER_PWM) impellerExceededLimit = true;
+      // 0..80ms: idle -> ARMED at ~50ms
+      if (ms < 80) { TestBoard::setMebstartActive(false); return; }
+      // 80..1135ms: START LOW -> confirms at ~140ms -> prevacuum ends at ~1140ms
+      // Inject 10ms HIGH EMI glitch at 1135..1145ms straddling the exact 1000ms boundary!
+      if (ms >= 1135 && ms < 1145) { TestBoard::setMebstartActive(false); return; }
+      if (ms < 1400) {
+        TestBoard::setMebstartActive(true);
+        if (ms > 1250 && isRunning && TestBoard::motorDriverEnabled && OCR2A == IMPELLER_PWM) {
+          launchedAfterGlitch = true;
+        }
+        return;
+      }
+      throw SimStopException{};
+    };
+    try { run(); } catch (const SimStopException &) {}
+    TestBoard::clockPollHook = 0;
+    CHECK(launchedAfterGlitch && !impellerExceededLimit,
+          "Brief 10ms EMI glitch at prevacuum t=1000ms rejected without lockout or impeller over-PWM");
+  }
+
+  // 2) Real STOP pressed in the final 40ms of prevacuum (<80ms before t=1000ms):
+  //    must NOT launch into RUN AND must cancel cleanly back to ARMED (NOT permanent lockout!).
+  {
+    setupNominalCalibration(true);
+    isRunning = false;
+    velocityPWM = BASE_VELOCITY_PWM;
+    static bool launchedDuringLateStop = false;
+    static bool sawLateCancel = false;
+    static bool launchedOnRetry = false;
+    launchedDuringLateStop = false;
+    sawLateCancel = false;
+    launchedOnRetry = false;
+
+    TestBoard::setMebstartActive(false);
+    TestBoard::stopAtUs = 4500000ULL;
+    TestBoard::pollAdvanceUs = 100;
+    TestBoard::clockPollHook = []() {
+      const uint64_t ms = TestBoard::nowUs / 1000ULL;
+      setPatternADC(".......##.......");
+      if (ms < 80) { TestBoard::setMebstartActive(false); return; }
+      // Start #1 at 80ms -> confirms ~140ms -> prevacuum ends ~1140ms
+      if (ms < 1100) { TestBoard::setMebstartActive(true); return; }
+      // Real STOP at 1100ms (40ms before prevacuum end!) held HIGH until 1400ms
+      if (ms < 1400) {
+        TestBoard::setMebstartActive(false);
+        if (isRunning) launchedDuringLateStop = true;
+        if (ms > 1250 && !TestBoard::motorDriverEnabled && OCR2A == 0) sawLateCancel = true;
+        return;
+      }
+      // Start #2 at 1400ms -> should arm/prevacuum/RUN cleanly (proving NOT locked out!)
+      if (ms < 2800) {
+        TestBoard::setMebstartActive(true);
+        if (ms > 2600 && isRunning && TestBoard::motorDriverEnabled) launchedOnRetry = true;
+        return;
+      }
+      throw SimStopException{};
+    };
+    try { run(); } catch (const SimStopException &) {}
+    TestBoard::clockPollHook = 0;
+    CHECK(!launchedDuringLateStop && sawLateCancel && launchedOnRetry,
+          "Late prevacuum STOP (<80ms left) cancels back to ARMED without RUN launch or permanent lockout");
+  }
 }
 
 // ============================================================================

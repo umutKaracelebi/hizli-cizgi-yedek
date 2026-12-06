@@ -510,7 +510,7 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
   if (f.pattern == PAT_CORNER_LEFT || f.pattern == PAT_CORNER_RIGHT) {
     const ExitDirection armDir = (f.pattern == PAT_CORNER_LEFT) ? DIR_LEFT : DIR_RIGHT;
     if (s.cornerConfirmDir == armDir) {
-      if (s.cornerConfirmCount < CORNER_CONFIRM_FRAMES) s.cornerConfirmCount++;
+      if (s.cornerConfirmCount <= CORNER_CONFIRM_FRAMES) s.cornerConfirmCount++;
     } else {
       s.cornerConfirmDir = armDir;
       s.cornerConfirmCount = 1;
