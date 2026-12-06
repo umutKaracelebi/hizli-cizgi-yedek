@@ -39,7 +39,8 @@
 
 // Polling iteration limit for a single 13 us ADC conversion (~150 us at 16 MHz)
 #define ADC_WAIT_MAX_ITERS 600U
-#define MUX_SETTLE_US 4
+// Conservative MUX settling pad (~11-12 us total with loop + 1.5 us S/H -> prevents crosstalk on high-R QRE1113GR)
+#define MUX_SETTLE_US 8
 
 byte maxSensorValues[TOTAL_SENSORS];
 byte minSensorValues[TOTAL_SENSORS];
@@ -323,9 +324,12 @@ void processCalibratedSensors() {
   byte activeTop;
   bool allowDetection = true;
 
-  if (frameContrast >= DYNAMIC_MIN_CONTRAST && frameMin <= AMBIENT_FLOOR_TRACK_MAX) {
-    // Both background AND line are simultaneously visible on the bar:
-    // Use instantaneous frame floor & peak -> 0-frame lag immunity to shadow or glare!
+  if (frameContrast >= DYNAMIC_MIN_CONTRAST &&
+      frameMin <= AMBIENT_FLOOR_TRACK_MAX &&
+      frameMax >= DYNAMIC_MIN_PEAK) {
+    // Both background AND a genuine line (peak >= DYNAMIC_MIN_PEAK) are visible on the bar:
+    // Use instantaneous frame floor & peak -> 0-frame lag immunity to shadow or glare,
+    // while preventing white-floor shadow/seam gradients from becoming phantom black lines!
     uint16_t dynT = (uint16_t)frameMin + (((uint16_t)frameContrast * (uint16_t)SENSORS_THRESHOLD_PCT) / 100U);
     if (dynT < (uint16_t)frameMin + DYNAMIC_NOISE_MARGIN) {
       dynT = (uint16_t)frameMin + DYNAMIC_NOISE_MARGIN;

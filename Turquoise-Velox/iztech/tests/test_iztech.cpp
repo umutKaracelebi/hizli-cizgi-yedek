@@ -68,7 +68,8 @@ struct DragResult {
   bool reversedOverFinish;
 };
 
-static DragResult runIztechDragSim(int pwm, double vmaxAt250MmS, bool vinylGlare, bool motorSkew) {
+static DragResult runIztechDragSim(int pwm, double vmaxAt250MmS, bool vinylGlare, bool motorSkew,
+                                   bool shadowedBrakeZone = false) {
   setupCal();
   velocityPWM = pwm;
   runInit();
@@ -126,7 +127,12 @@ static DragResult runIztechDragSim(int pwm, double vmaxAt250MmS, bool vinylGlare
 
       const double edge = d - 10.0;
       double cov = (edge <= -3.5) ? 1.0 : (edge >= 3.5 ? 0.0 : 0.5 - edge / 7.0);
-      const uint8_t oriented = (uint8_t)(bgO + cov * (double)(lineO - bgO));
+      // Optional harsh +65 shadow half-bar inside the 1m white brake zone (x > 8015)
+      uint8_t localBg = bgO;
+      if (shadowedBrakeZone && sx > 8015.0 && i < 8) {
+        localBg = 76;  // norm ~82 on half the bar -> MUST NOT mask white brake zone!
+      }
+      const uint8_t oriented = (uint8_t)(localBg + cov * (double)(lineO - localBg));
       TestBoard::adcRaw[i] = (uint8_t)(255 - oriented);
     }
 
@@ -231,7 +237,7 @@ static void testDragRacePhysics() {
 
   // 2S model (~3.1 m/s @ 250 PWM) at 210 PWM (also works cleanly on 2S!)
   {
-    DragResult r2 = runIztechDragSim(210, 3100.0, true, false);
+    DragResult r2 = runIztechDragSim(210, 3100.0, true, false, false);
     printf("  [2S PWM=210 + glare]           sprint=%.2fs  rear=+%.1fcm  nose=+%.1fcm  sprintLat=%.1fmm  brakeLat=%.1fmm\n",
            r2.sprintTimeSec,
            (r2.finalRearMm - 8000.0) / 10.0,
@@ -240,24 +246,48 @@ static void testDragRacePhysics() {
     CHECK(r2.stoppedAutonomously && r2.finalRearMm > 8000.0 && r2.finalNoseMm < 9000.0 && r2.maxSprintLatMm < 25.0,
           "2S @ 210 PWM also clears finish line with rear and stops inside 1m zone");
   }
+
+  // Adversarial 3S @ 210 PWM + harsh +65 half-bar shadow INSIDE the 1m white brake box!
+  {
+    DragResult rSh = runIztechDragSim(210, 4900.0, true, true, true);
+    printf("  [3S PWM=210 + SHADOW BRAKEBOX] sprint=%.2fs  rear=+%.1fcm  nose=+%.1fcm  sprintLat=%.1fmm  brakeLat=%.1fmm\n",
+           rSh.sprintTimeSec,
+           (rSh.finalRearMm - 8000.0) / 10.0,
+           (rSh.finalNoseMm - 8000.0) / 10.0,
+           rSh.maxSprintLatMm, rSh.finalBrakeLatMm);
+    CHECK(rSh.stoppedAutonomously && rSh.finalRearMm > 8000.0 && rSh.finalNoseMm < 9000.0 && rSh.finalBrakeLatMm < 150.0,
+          "3S @ 210 PWM STILL triggers finish braking cleanly even under +65 half-bar shadow in 1m brake box");
+  }
 }
 
 static void testFinishTriggerAndStages() {
-  printf("--- Suite 2: Finish Detection, 3-Stage Brake & Glare Rejection ---\n");
+  printf("--- Suite 2: Finish Detection, 4-Stage Safe Brake & Shadow/Glare Rejection ---\n");
   setupCal();
   velocityPWM = 210;
   runInit();
 
-  // Warm up past FINISH_ARM_MIN_RUN_MS (150 ms) on centered line
+  // Verify parallel launch ramp: at ~90 ms impeller is ramping up (0 < imp < IMPELLER_RUN_PWM)
   setPat(".......##.......");
-  for (int k = 0; k < 250; k++) stepOnce();
-  CHECK(sprintPhase == PHASE_SPRINT && outputPWMImp == IMPELLER_RUN_PWM, "In sprint phase with run impeller PWM");
+  for (int k = 0; k < 120; k++) stepOnce();
+  CHECK(outputPWMImp > 0 && outputPWMImp < IMPELLER_RUN_PWM,
+        "Parallel launch ramp spins turbine smoothly alongside wheels from t=0");
 
-  // 2-frame white bounce mid-sprint (< 4 frames) -> MUST NOT trigger finish brake!
+  // Early vinyl white bounce BEFORE FINISH_ARM_MIN_RUN_MS (900 ms): even 10 frames MUST NOT trigger finish brake!
   setPat("................");
-  stepOnce();
-  stepOnce();
-  CHECK(sprintPhase == PHASE_SPRINT && outputPWML == outputPWMR, "2-frame white glitch ignored, stays straight");
+  for (int k = 0; k < 10; k++) stepOnce();
+  CHECK(sprintPhase == PHASE_SPRINT && outputPWML == outputPWMR,
+        "10-frame white vinyl bounce before FINISH_ARM_MIN_RUN_MS (900 ms) ignored safely");
+  setPat(".......##.......");
+  // Warm up past FINISH_ARM_MIN_RUN_MS (900 ms -> ~1250 steps) on centered line
+  for (int k = 0; k < 1200; k++) stepOnce();
+  CHECK(sprintPhase == PHASE_SPRINT && outputPWMImp == IMPELLER_RUN_PWM,
+        "In sprint phase past 900 ms with full run impeller PWM");
+
+  // 4-frame white bounce mid-sprint (< FINISH_WHITE_CONFIRM_FRAMES = 6) -> MUST NOT trigger finish brake!
+  setPat("................");
+  for (int k = 0; k < 4; k++) stepOnce();
+  CHECK(sprintPhase == PHASE_SPRINT && outputPWML == outputPWMR,
+        "4-frame white glitch ignored (< 6 frames), stays straight");
   // Line return resets white confirm counter & suppresses derivative kick after brief white bounce!
   setPat("..........##....");  // off-center return (+3000 error)
   stepOnce();
@@ -276,78 +306,117 @@ static void testFinishTriggerAndStages() {
     stepOnce();
     CHECK(filteredDeltaError == 0, "Off-center launch frame 1 has zero derivative kick");
   }
+
+  // Verify +65 half-bar shadow on pure white floor reads activeSensorsCount == 0 (no phantom line!)
+  {
+    setupCal();
+    for (int i = 0; i < TOTAL_SENSORS; i++) {
+      const uint8_t o = (i < 8) ? 76 : 11;
+      TestBoard::adcRaw[i] = (uint8_t)(255 - o);
+    }
+    readCalibratedSensors();
+    CHECK(activeSensorsCount == 0, "IZTECH: +65 shadow half-bar on white brake zone produces 0 active sensors");
+  }
+
   setupCal();
   velocityPWM = 210;
   runInit();
   setPat(".......##.......");
-  for (int k = 0; k < 250; k++) stepOnce();
+  for (int k = 0; k < 1250; k++) stepOnce();
 
   // Perpendicular finish bar (all 16 black) -> drives dead straight!
   setPat("################");
   stepOnce();
   CHECK(sprintPhase == PHASE_SPRINT && outputPWML == 210 && outputPWMR == 210, "Finish bar drives dead straight");
 
-  // All-white brake zone: 4 consecutive frames trigger Stage 0 (PHASE_FINISH_CLEAR) + max vacuum (215)!
+  // All-white brake zone: 6 consecutive frames trigger Stage 0 (PHASE_FINISH_CLEAR) + max vacuum (215)!
   setPat("................");
   for (int k = 0; k < FINISH_WHITE_CONFIRM_FRAMES; k++) stepOnce();
   CHECK(sprintPhase == PHASE_FINISH_CLEAR && outputPWMImp == IMPELLER_BRAKE_PWM,
-        "4 all-white frames trigger Stage 0 clearance & boost impeller to 215 PWM");
+        "6 all-white frames trigger Stage 0 clearance & boost impeller to 215 PWM");
 
-  // Advance past Stage 0 -> enters Stage 1 tapered reverse braking!
+  // Advance past Stage 0 -> enters Stage 1 electromagnetic short-brake buffer (INH=1, 0 PWM, 215 vacuum)!
   for (int k = 0; k < 40 && sprintPhase == PHASE_FINISH_CLEAR; k++) stepOnce();
-  CHECK(sprintPhase == PHASE_FINISH_REV && outputPWML < 0 && outputPWMR == outputPWML && outputPWMImp == IMPELLER_BRAKE_PWM,
-        "Stage 1 applies symmetric reverse braking + max 215 PWM vacuum");
+  CHECK(sprintPhase == PHASE_FINISH_SHORT_PRE && TestBoard::motorDriverEnabled &&
+        OCR1A == 0 && OCR1B == 0 && outputPWMImp == IMPELLER_BRAKE_PWM,
+        "Stage 1 applies electromagnetic short-brake buffer (INH=1, 0 PWM) before reverse torque");
 
-  // Advance past Stage 1 -> enters Stage 2 electromagnetic short-brake (INH=1, PWM=0, vacuum=215)!
-  for (int k = 0; k < 300 && sprintPhase == PHASE_FINISH_REV; k++) stepOnce();
+  // Advance past Stage 1 -> enters Stage 2 soft ramp-in reverse braking (first tick gentle, NOT instant -125)!
+  for (int k = 0; k < 60 && sprintPhase == PHASE_FINISH_SHORT_PRE; k++) stepOnce();
+  CHECK(sprintPhase == PHASE_FINISH_REV && outputPWML < 0 && outputPWML > -40 &&
+        outputPWMR == outputPWML && outputPWMImp == IMPELLER_BRAKE_PWM,
+        "Stage 2 ramps reverse torque gently from 0 (protects Coreless 1023 brushes from plug shock)");
+
+  // Advance mid Stage 2 -> reaches stronger reverse braking, then tapers toward Stage 3
+  int minRevSeen = 0;
+  for (int k = 0; k < 300 && sprintPhase == PHASE_FINISH_REV; k++) {
+    stepOnce();
+    if (outputPWML < minRevSeen) minRevSeen = outputPWML;
+  }
+  CHECK(minRevSeen <= -100 && minRevSeen >= CONTROL_MAX_PWM_BACKWARD,
+        "Stage 2 reaches full scaled reverse peak within safe CONTROL_MAX_PWM_BACKWARD cap");
+
+  // Stage 3 electromagnetic short-brake hold (INH=1, PWM=0, vacuum=215)!
   CHECK(sprintPhase == PHASE_FINISH_HOLD && TestBoard::motorDriverEnabled &&
         OCR1A == 0 && OCR1B == 0 && outputPWMImp == IMPELLER_BRAKE_PWM,
-        "Stage 2 holds active coil short-brake (INH=1, 0 PWM) + 215 PWM vacuum clamp");
+        "Stage 3 holds active coil short-brake (INH=1, 0 PWM) + 215 PWM vacuum clamp");
 
-  // Advance past Stage 2 -> Stage 3 complete shutdown (INH=0, impeller=0, isRunning=false)!
+  // Advance past Stage 3 -> Stage 4 complete shutdown (INH=0, impeller=0, isRunning=false)!
   for (int k = 0; k < 600 && isRunning; k++) stepOnce();
   CHECK(!isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0,
-        "Stage 3 cuts drivers & impeller cleanly once dead stopped");
+        "Stage 4 cuts drivers & impeller cleanly once dead stopped");
 }
 
 static void testMebstartAndSafety() {
-  printf("--- Suite 3: MEBSTART Exact Behavior & Safety Interlocks ---\n");
+  printf("--- Suite 3: MEBSTART Instant Drag-Launch & Safety Interlocks ---\n");
   setupCal();
   velocityPWM = BASE_VELOCITY_PWM;  // 150
 
-  static bool sawCancel = false, sawRun = false, sawLockout = false;
+  static bool sawFastLaunch = false, sawParallelRamp = false, sawLockout = false, sawFalseGlitchStart = false;
   static int armedSpeed = 0;
-  sawCancel = sawRun = sawLockout = false;
+  static uint64_t launchMs = 0;
+  sawFastLaunch = sawParallelRamp = sawLockout = sawFalseGlitchStart = false;
   armedSpeed = 0;
+  launchMs = 0;
 
-  TestBoard::setMebstartActive(true);
-  TestBoard::stopAtUs = 6000000ULL;
+  TestBoard::setMebstartActive(true);  // stuck LOW at power-on!
+  TestBoard::stopAtUs = 4000000ULL;
   TestBoard::pollAdvanceUs = 100;
 
   TestBoard::clockPollHook = []() {
     const uint64_t ms = TestBoard::nowUs / 1000ULL;
     setPat(".......##.......");
+    // 0..80ms: stuck LOW -> WAIT_IDLE must block!
     if (ms < 80) { TestBoard::setMebstartActive(true); return; }
+    // 80..180ms: 5V idle -> enters ARMED
     if (ms < 180) { TestBoard::setMebstartActive(false); return; }
-    // Press SW2 once -> 150 -> 160
+    // 180..210ms: press SW2 once -> 150 -> 160
     if (ms < 210) { TestBoard::setSW2(true); return; }
     if (ms < 350) { TestBoard::setSW2(false); armedSpeed = velocityPWM; return; }
-    // Start #1 -> PREVACUUM -> cancel with STOP
-    if (ms < 650) { TestBoard::setMebstartActive(true); return; }
-    if (ms < 900) {
+    // 350..365ms: 15ms EMI LOW glitch (< 30ms) -> MUST NOT start!
+    if (ms < 365) { TestBoard::setMebstartActive(true); return; }
+    if (ms < 400) {
       TestBoard::setMebstartActive(false);
-      if (ms > 820 && !TestBoard::motorDriverEnabled && OCR2A == 0) sawCancel = true;
+      if (isRunning) sawFalseGlitchStart = true;
       return;
     }
-    // Start #2 -> full 1s PREVACUUM -> RUN -> referee STOP -> lockout!
-    if (ms < 2400) {
+    // 400..900ms: real START -> MUST launch immediately (~430ms, ZERO 1000ms standstill!)
+    if (ms < 900) {
       TestBoard::setMebstartActive(true);
-      if (ms > 2150 && isRunning && TestBoard::motorDriverEnabled) sawRun = true;
+      if (isRunning && launchMs == 0) launchMs = ms;
+      if (ms >= 460 && ms <= 520 && isRunning && TestBoard::motorDriverEnabled && OCR2A > 0 && OCR2A < IMPELLER_RUN_PWM) {
+        sawParallelRamp = true;
+      }
+      if (ms >= 480 && isRunning && TestBoard::motorDriverEnabled && outputPWML > 0) {
+        sawFastLaunch = true;
+      }
       return;
     }
-    if (ms < 3200) { TestBoard::setMebstartActive(false); return; }
-    if (ms < 3800) {
-      TestBoard::setMebstartActive(true);  // 3rd press during lockout MUST be ignored!
+    // 900..1500ms: referee STOP -> 80ms confirm + 300ms brake -> permanent lockout!
+    if (ms < 1500) { TestBoard::setMebstartActive(false); return; }
+    // 1500..2100ms: 3rd press during lockout MUST be ignored!
+    if (ms < 2100) {
+      TestBoard::setMebstartActive(true);
       if (!isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0) sawLockout = true;
       return;
     }
@@ -358,18 +427,48 @@ static void testMebstartAndSafety() {
   TestBoard::clockPollHook = 0;
 
   CHECK(armedSpeed == 160, "ARMED SW2 increments speed cleanly (+10 PWM)");
-  CHECK(sawCancel, "PREVACUUM cancellable cleanly by STOP back to ARMED");
-  CHECK(sawRun, "Second START launches RUN cleanly");
+  CHECK(!sawFalseGlitchStart, "15ms EMI LOW glitch rejected (< 30ms confirm)");
+  CHECK(launchMs > 0 && launchMs < 460 && sawFastLaunch,
+        "IZTECH START launches IMMEDIATELY (<60 ms total, ZERO 1000 ms standstill pre-vacuum!)");
+  CHECK(sawParallelRamp, "Impeller ramps in parallel during launch (no standstill wait)");
   CHECK(sawLockout, "Referee STOP locks robot permanently (ignores 3rd press)");
 
-  // 3S thermal/runaway safety guard (MAX_RUN_SAFETY_MS = 9000 ms)
+  // Referee STOP DURING autonomous finish braking (Stage 2 reverse) MUST cut power immediately!
+  {
+    setupCal();
+    velocityPWM = 210;
+    runInit();
+    TestBoard::setMebstartActive(true);  // START held LOW
+    setPat(".......##.......");
+    for (int k = 0; k < 1250; k++) stepOnce();
+    // Trigger finish braking and enter PHASE_FINISH_REV
+    setPat("................");
+    for (int k = 0; k < FINISH_WHITE_CONFIRM_FRAMES; k++) stepOnce();
+    for (int k = 0; k < 120 && sprintPhase != PHASE_FINISH_REV; k++) stepOnce();
+    CHECK(sprintPhase == PHASE_FINISH_REV, "Entered PHASE_FINISH_REV before remote STOP test");
+
+    // Referee presses STOP (5V HIGH) during Stage 2 reverse braking!
+    TestBoard::setMebstartActive(false);
+    for (int k = 0; k < 140 && isRunning; k++) {
+      TestBoard::nowUs += CONTROL_LOOP_PERIOD_US;
+      serviceRunControl();
+    }
+    CHECK(!isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0,
+          "Referee STOP during autonomous finish braking cuts reverse motors & turbine immediately!");
+  }
+
+  // 3S thermal/runaway safety guard (MAX_RUN_SAFETY_MS = 7000 ms <= 8s manual limit!)
   setupCal();
   velocityPWM = 150;
   runInit();
   setPat(".......##.......");
-  for (int k = 0; k < 13000 && isRunning; k++) stepOnce();
-  CHECK(!isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0,
-        "9s runaway/3S thermal guard cuts motors and turbine cleanly");
+  int thermalSteps = 0;
+  for (int k = 0; k < 11000 && isRunning; k++) {
+    stepOnce();
+    thermalSteps++;
+  }
+  CHECK(!isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0 && thermalSteps < 10000,
+        "7s runaway/3S thermal guard cuts motors and turbine strictly inside 8s manual limit");
 
   // ADC fault cutoff
   setupCal();
@@ -377,77 +476,6 @@ static void testMebstartAndSafety() {
   TestBoard::adcStuck = true;
   stepOnce();
   CHECK(sensorReadFault && !isRunning && !TestBoard::motorDriverEnabled, "ADC fault cuts motors immediately");
-
-  // Prevacuum t=1000ms boundary EMI glitch & late-prevacuum STOP tests
-  {
-    setupCal();
-    velocityPWM = BASE_VELOCITY_PWM;
-    static bool launchedAfterGlitch = false;
-    static bool impOverLimit = false;
-    launchedAfterGlitch = false;
-    impOverLimit = false;
-
-    TestBoard::setMebstartActive(false);
-    TestBoard::stopAtUs = 3000000ULL;
-    TestBoard::pollAdvanceUs = 100;
-    TestBoard::clockPollHook = []() {
-      const uint64_t ms = TestBoard::nowUs / 1000ULL;
-      setPat(".......##.......");
-      if (OCR2A > IMPELLER_RUN_PWM) impOverLimit = true;
-      if (ms < 80) { TestBoard::setMebstartActive(false); return; }
-      if (ms >= 1135 && ms < 1145) { TestBoard::setMebstartActive(false); return; }
-      if (ms < 1400) {
-        TestBoard::setMebstartActive(true);
-        if (ms > 1250 && isRunning && TestBoard::motorDriverEnabled && OCR2A == IMPELLER_RUN_PWM) {
-          launchedAfterGlitch = true;
-        }
-        return;
-      }
-      throw SimStopException{};
-    };
-    try { run(); } catch (const SimStopException &) {}
-    TestBoard::clockPollHook = 0;
-    CHECK(launchedAfterGlitch && !impOverLimit,
-          "IZTECH: 10ms EMI glitch at prevacuum t=1000ms rejected without lockout or impeller over-PWM");
-  }
-
-  {
-    setupCal();
-    isRunning = false;
-    velocityPWM = BASE_VELOCITY_PWM;
-    static bool launchedDuringLateStop = false;
-    static bool sawLateCancel = false;
-    static bool launchedOnRetry = false;
-    launchedDuringLateStop = false;
-    sawLateCancel = false;
-    launchedOnRetry = false;
-
-    TestBoard::setMebstartActive(false);
-    TestBoard::stopAtUs = 4500000ULL;
-    TestBoard::pollAdvanceUs = 100;
-    TestBoard::clockPollHook = []() {
-      const uint64_t ms = TestBoard::nowUs / 1000ULL;
-      setPat(".......##.......");
-      if (ms < 80) { TestBoard::setMebstartActive(false); return; }
-      if (ms < 1100) { TestBoard::setMebstartActive(true); return; }
-      if (ms < 1400) {
-        TestBoard::setMebstartActive(false);
-        if (isRunning) launchedDuringLateStop = true;
-        if (ms > 1250 && !TestBoard::motorDriverEnabled && OCR2A == 0) sawLateCancel = true;
-        return;
-      }
-      if (ms < 2800) {
-        TestBoard::setMebstartActive(true);
-        if (ms > 2600 && isRunning && TestBoard::motorDriverEnabled) launchedOnRetry = true;
-        return;
-      }
-      throw SimStopException{};
-    };
-    try { run(); } catch (const SimStopException &) {}
-    TestBoard::clockPollHook = 0;
-    CHECK(!launchedDuringLateStop && sawLateCancel && launchedOnRetry,
-          "IZTECH: late prevacuum STOP (<80ms left) cancels back to ARMED without RUN launch or lockout");
-  }
 }
 
 int main() {

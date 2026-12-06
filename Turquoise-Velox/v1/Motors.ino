@@ -76,10 +76,9 @@ void setPWM_Impeller(int val) {
   if (!areMotorsEnabled) return;
 
   if (val < 0) val = 0;
-  uint16_t pulse = ((uint32_t)val * IMP_PWM_PULSE_MAX) / IMP_PWM_RESOLUTION;
-  if (pulse > IMP_PWM_PULSE_MAX) pulse = IMP_PWM_PULSE_MAX;
+  if (val > IMP_PWM_PULSE_MAX) val = IMP_PWM_PULSE_MAX;
 
-  OCR2A = (uint8_t)pulse;
+  OCR2A = (uint8_t)val;
 }
 
 void setPWM_MotorL(int val) {

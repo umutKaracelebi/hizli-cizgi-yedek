@@ -26,14 +26,16 @@
 
 ## 3. Çalışma Mantığı
 
-- **Kesikli çizgi / kesişim / viraj durum makinesi yoktur** — yalnızca 8 m düz hat için 3S'de 4+ m/s hızda salınımsız, aşırı sönümlü (`KP=0.018`, `KD=0.650`, `±110` direksiyon tavanı) tam-sayı PD ve 250 ms patinaj önleyici yumuşak kalkış rampası çalışır.
+- **Anında Eşzamanlı Kalkış (0 ms Ön-Vakum Beklemesi):** IZTECH Hızlı Çizgi'de iki robot hakem kumandasıyla aynı anda kalktığı için `START` (30 ms teyit) geldiği anda robot beklemeden kalkar; türbin (`180 ms`) ve tekerlekler (`250 ms`) paralel yumuşak rampayla devreye girer.
+- **Kesikli çizgi / kesişim / viraj durum makinesi yoktur** — yalnızca 8 m düz hat için 3S'de 4+ m/s hızda salınımsız, aşırı sönümlü (`KP=0.018`, `KD=0.650`, `±110` direksiyon tavanı) tam-sayı PD çalışır. 3S motor ısı koruması için koşu üst sınırı `7000 ms` (< kılavuz 8 sn limiti).
 - **Yatay Başlangıç / Bitiş Çizgisi:** `≥ 8` sensör birden siyah olduğunda robot hiç yalpalamadan dümdüz geçer.
-- **Parlama Korumalı Dinamik Işık (`Sensors.ino`):** Spor salonu spot ışığı altında parlak beyaz muşambada kontrast %55 düşse bile siyah çizgiyi kaybetmez, pist ortasında yanlış fren tetiklemez.
-- **3 Aşamalı Otonom Bitiş Frenlemesi (`activeSensorsCount == 0` × 4 ardışık kare = 3 ms):**
-  1. **Aşama 0 — Arka Geçiş Gecikmesi (`FINISH_CLEAR_DELAY_MS = 20 ms`):** Türbin anında **215 PWM maksimum vakuma** çıkarılırken robotun **24.5 cm**'lik arka gövdesinin bitiş çizgisini temiz geçmesi için kısa düz geçiş.
-  2. **Aşama 1 — Kademeli Ters-İtki + Maksimum Vakum (`BRAKE_REVERSE_PWM = 145`, `BRAKE_REVERSE_TIME_MS = 170 ms`):** Seçili hıza orantılı ters itki (`-145 → 0 PWM`, sol/sağ eşit) + `215 PWM` vakum yere yapıştırmasıyla zınk frenleme.
-  3. **Aşama 2 — Elektromanyetik Kısa-Devre Freni + Vakum Kilidi (`BRAKE_HOLD_TIME_MS = 350 ms`):** Sürücüler açıkken (`INH=1`) motor uçları `0 PWM`'de kısa devre edilerek geri kaçma ihtimali sıfırlanır ve kalan atalet tamamen öldürülür.
-  4. **Aşama 3 — Kalıcı Kilit (`disableRobot`):** Motorlar ve türbin kapanır (`INH=0`), robot 1 m alan içinde tamamen hareketsiz kalır.
+- **Parlama ve Gölge Korumalı Dinamik Işık (`Sensors.ino`):** Spor salonu spot ışığı altında parlak beyaz muşambada kontrast %55 düşse bile siyah çizgiyi kaybetmez; `DYNAMIC_MIN_PEAK = 100` kapısı sayesinde 1 m beyaz fren alanındaki gölge/kıvrım gradyanları hayalet çizgiye dönüşüp freni engellemez.
+- **4 Aşamalı Motor-Korumalı Otonom Bitiş Frenlemesi (`activeSensorsCount == 0` × 6 ardışık kare = 4.5 ms, `FINISH_ARM_MIN_RUN_MS = 900 ms` sonrası):**
+  1. **Aşama 0 — Arka Geçiş Gecikmesi (`FINISH_CLEAR_DELAY_MS = 15 ms`):** Türbin anında **215 PWM maksimum vakuma** çıkarılırken robotun **24.5 cm**'lik arka gövdesinin bitiş çizgisini temiz geçmesi için kısa düz geçiş.
+  2. **Aşama 1 — Elektromanyetik Kısa-Devre Tampon Freni (`BRAKE_PRE_SHORT_MS = 30 ms`):** Ters akım vermeden önce sürücüler açıkken (`INH=1`, `0 PWM`) motor uçları kısa devre edilerek tepe hız, zıt-EMK ve dişli boşluğu güvenle düşürülür (3S'de Coreless 1023 fırça/dişli/güç hattı darbesi engellenir).
+  3. **Aşama 2 — Yumuşak Girişli Kademeli Ters-İtki + Maksimum Vakum (`BRAKE_REVERSE_PWM = 125`, `20 ms` rampa giriş + `130 ms` azalma = `150 ms`):** Seçili hıza orantılı ters itki (`0 → -125 → 0 PWM`, sol/sağ eşit) + `215 PWM` vakumla kontrollü frenleme.
+  4. **Aşama 3 — Elektromanyetik Kısa-Devre Freni + Vakum Kilidi (`BRAKE_HOLD_TIME_MS = 350 ms`):** Sürücüler açıkken (`INH=1`, `0 PWM`) kalan atalet tamamen öldürülür; geri kaçma ihtimali sıfırdır.
+  5. **Aşama 4 — Kalıcı Kilit (`disableRobot`):** Motorlar ve türbin kapanır (`INH=0`), robot 1 m alan içinde tamamen hareketsiz kalır. Hakem `STOP` sinyali fren aşamaları dahil tüm fazlarda etkindir.
 
 ---
 
@@ -41,10 +43,11 @@
 
 | Gözlem (gerçek muşamba pistinde) | Ne değiştirilmeli? |
 |---|---|
-| Robot çok erken duruyor (arkası bitiş çizgisinde kalıyor) | `FINISH_CLEAR_DELAY_MS` artır (`20 → 45 → 70 ms`) veya `BRAKE_REVERSE_PWM` azalt (`145 → 120`) |
-| Robot 1 m sınırına çok yaklaşıyor (> 85 cm) | `FINISH_CLEAR_DELAY_MS` düşür (`20 → 0 ms`), ardından `BRAKE_REVERSE_PWM` artır (`145 → 165`) veya `BRAKE_REVERSE_TIME_MS` artır (`170 → 200 ms`) |
-| Robot durduktan sonra hafifçe geri tepiyor | `BRAKE_REVERSE_TIME_MS` azalt (`170 → 140 ms`) veya `BRAKE_REVERSE_PWM` azalt (`145 → 125`) |
-| 2S pille deneme yapıyorsanız (`150–180 PWM`) | `FINISH_CLEAR_DELAY_MS` değerini `50–80 ms` yapın |
+| Robot çok erken duruyor (arkası bitiş çizgisinde kalıyor) | `FINISH_CLEAR_DELAY_MS` artır (`15 → 35 → 60 ms`) veya `BRAKE_REVERSE_PWM` azalt (`125 → 100`) |
+| Robot 1 m sınırına çok yaklaşıyor (> 85 cm) | `FINISH_CLEAR_DELAY_MS` düşür (`15 → 0 ms`), ardından `BRAKE_REVERSE_PWM` artır (`125 → 135`) veya `BRAKE_REVERSE_TIME_MS` artır (`150 → 175 ms`) |
+| Robot durduktan sonra hafifçe geri tepiyor | `BRAKE_REVERSE_TIME_MS` azalt (`150 → 125 ms`) veya `BRAKE_REVERSE_PWM` azalt (`125 → 105`) |
+| 2S pille deneme yapıyorsanız (`150–180 PWM`) | `FINISH_CLEAR_DELAY_MS` değerini `40–70 ms` yapın |
+| 1 m'den kısa masaüstü/koridor testinde | Geçici olarak `FINISH_ARM_MIN_RUN_MS` değerini `150UL` yapın (yarışta `900UL` bırakın) |
 
 ---
 

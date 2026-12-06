@@ -181,6 +181,18 @@ static void testAmbientLightingResilience() {
   f = extractSensorFrame(sensorValues);
   CHECK(f.pattern == PAT_BLANK, "Shadow gradient on white floor does NOT create phantom line");
 
+  // 3b) Deep shadow boundary across pure white floor (+65 left half -> norm 82 vs 0 right half,
+  //     spread 82 >= DYNAMIC_MIN_CONTRAST) -> MUST NOT hallucinate a phantom black line!
+  setupNominalCalibration(true);
+  for (int i = 0; i < TOTAL_SENSORS; i++) {
+    const uint8_t oriented = (i < 8) ? 76 : 11;  // +65 shadow half-bar on pure white floor
+    TestBoard::adcRaw[i] = (uint8_t)(255 - oriented);
+  }
+  readCalibratedSensors();
+  f = extractSensorFrame(sensorValues);
+  CHECK(f.pattern == PAT_BLANK && f.activeCount == 0,
+        "Deep +65 shadow half-bar on white floor (norm 82) does NOT create phantom line");
+
   // 4) White-line mode (SW1, invertSensorReads=false) symmetry test
   setupNominalCalibration(false);
   setPatternADC("......###.......", 11, 211);
@@ -309,16 +321,15 @@ static void testGeometryAndLogReplay() {
     setPatternADC(".......##.......");
     for (int k = 0; k < 6; k++) stepControlLoop();
 
-    // Hit 90-deg RIGHT corner arm
+    // Hit 90-deg RIGHT corner arm (CORNER_CONFIRM_FRAMES = 5)
     setPatternADC(".......#########");
     stepControlLoop();
     CHECK(trackState.mode == MODE_FOLLOW && trackState.exitDir == DIR_RIGHT, "90-deg RIGHT arm NOT intersection, latches DIR_RIGHT");
-    stepControlLoop();
-    stepControlLoop();  // frame 3 confirms corner carve!
+    for (int fIdx = 2; fIdx <= CORNER_CONFIRM_FRAMES; fIdx++) stepControlLoop();
     CHECK(trackState.mode == MODE_FOLLOW && outputPWML == 250 && outputPWMR < 0,
-          "90-deg RIGHT arm frame 3 engages decisive corner carve (250 / negative inner)");
+          "90-deg RIGHT arm confirms on frame CORNER_CONFIRM_FRAMES and engages decisive corner carve (250 / negative inner)");
 
-    // Verify D-term resets ONLY on corner-carve entry frame (frame 3) and re-enables on frame 4+!
+    // Verify D-term resets ONLY on corner-carve entry frame and re-enables on subsequent frames!
     {
       TrackState ts;
       trackStateReset(ts);
@@ -329,25 +340,27 @@ static void testGeometryAndLogReplay() {
       setPatternADC(".......#########");
       readCalibratedSensors();
       const SensorFrame cf1 = extractSensorFrame(sensorValues);
-      TrackDecision d1 = trackLogicStep(ts, cf1);
-      TrackDecision d2 = trackLogicStep(ts, cf1);
-      TrackDecision d3 = trackLogicStep(ts, cf1);
+      bool holdFramesOk = true;
+      for (int fIdx = 1; fIdx < CORNER_CONFIRM_FRAMES; fIdx++) {
+        TrackDecision dh = trackLogicStep(ts, cf1);
+        if (dh.cornerCarveActive || !dh.resetDerivative) holdFramesOk = false;
+      }
+      TrackDecision dConfirm = trackLogicStep(ts, cf1);
       setPatternADC("........########");
       readCalibratedSensors();
       const SensorFrame cf2 = extractSensorFrame(sensorValues);
-      TrackDecision d4 = trackLogicStep(ts, cf2);
-      TrackDecision d5 = trackLogicStep(ts, cf2);
-      CHECK(!d1.cornerCarveActive && d1.resetDerivative, "90-deg corner frame 1 holds with resetDerivative=true");
-      CHECK(!d2.cornerCarveActive && d2.resetDerivative, "90-deg corner frame 2 holds with resetDerivative=true");
-      CHECK(d3.cornerCarveActive && d3.resetDerivative, "90-deg corner frame 3 enters carve with resetDerivative=true");
-      CHECK(d4.cornerCarveActive && !d4.resetDerivative, "90-deg corner frame 4 keeps carve with D-term ACTIVE (resetDerivative=false)");
-      CHECK(d5.cornerCarveActive && !d5.resetDerivative, "90-deg corner frame 5+ keeps D-term ACTIVE (no counter stall)");
+      TrackDecision dNext1 = trackLogicStep(ts, cf2);
+      TrackDecision dNext2 = trackLogicStep(ts, cf2);
+      CHECK(holdFramesOk, "90-deg corner hold frames 1..(N-1) hold steady with resetDerivative=true");
+      CHECK(dConfirm.cornerCarveActive && dConfirm.resetDerivative, "90-deg corner confirm frame enters carve with resetDerivative=true");
+      CHECK(dNext1.cornerCarveActive && !dNext1.resetDerivative, "90-deg corner next frame keeps carve with D-term ACTIVE (resetDerivative=false)");
+      CHECK(dNext2.cornerCarveActive && !dNext2.resetDerivative, "90-deg corner following frames keep D-term ACTIVE (no counter stall)");
     }
 
-    // Also verify updatePeriod() actually computes non-zero filteredDeltaError on frame 4 of corner carve
+    // Also verify updatePeriod() actually computes non-zero filteredDeltaError on frame after corner confirm
     setPatternADC("........########");
-    stepControlLoop();  // frame 4 of corner carve (arm shifted right)
-    CHECK(filteredDeltaError != 0, "90-deg corner frame 4 computes active non-zero D-term in updatePeriod()");
+    stepControlLoop();
+    CHECK(filteredDeltaError != 0, "90-deg corner post-confirm frame computes active non-zero D-term in updatePeriod()");
 
     // Symmetric 90-deg LEFT corner arm [#########.......]
     setupNominalCalibration(true);
@@ -357,11 +370,9 @@ static void testGeometryAndLogReplay() {
     setPatternADC(".......##.......");
     for (int k = 0; k < 6; k++) stepControlLoop();
     setPatternADC("#########.......");
-    stepControlLoop();
-    stepControlLoop();
-    stepControlLoop();
+    for (int fIdx = 1; fIdx <= CORNER_CONFIRM_FRAMES; fIdx++) stepControlLoop();
     CHECK(trackState.mode == MODE_FOLLOW && trackState.exitDir == DIR_LEFT && outputPWMR == 250 && outputPWML < 0,
-          "90-deg LEFT arm frame 3 engages decisive left corner carve");
+          "90-deg LEFT arm confirms cleanly and engages decisive left corner carve");
   }
 
   // L4 & L7: Replay Run 9 (+ intersection exit!) — tilted entry, tilted trailing edge, instant 2-frame exit!
@@ -414,6 +425,43 @@ static void testGeometryAndLogReplay() {
     stepControlLoop();
     CHECK(trackState.mode == MODE_FOLLOW && outputPWML == 150 && outputPWMR == 150,
           "Split pattern [.......##.....##] tracks nearest center cluster with zero swerve");
+  }
+
+  // L5b: Fibonacci 2027 2x2cm RIGHT marker square (30..50mm -> S12..S14, dist ~5500 > SPLIT_BRANCH_MAX_DIST)
+  //      immediately before a dashed gap MUST NOT poison exitDir into a false right pivot!
+  {
+    setupNominalCalibration(true);
+    velocityPWM = 210;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC(".......##.......");
+    for (int k = 0; k < 15; k++) stepControlLoop();
+    // Pass 2x2 cm Fibonacci marker square on RIGHT side (S12..S14) for 15 frames
+    setPatternADC(".......##...###.");
+    for (int k = 0; k < 15; k++) stepControlLoop();
+    CHECK(trackState.exitDir == DIR_CENTER,
+          "Fibonacci 40mm RIGHT marker square does NOT latch exitDir=DIR_RIGHT");
+    // Only 4 frames of clean center line before dashed white gap (< CENTER_CLEAR_FRAMES)
+    setPatternADC(".......##.......");
+    for (int k = 0; k < 4; k++) stepControlLoop();
+    setPatternADC("................");
+    for (int k = 0; k < 20; k++) stepControlLoop();
+    CHECK(trackState.mode == MODE_DASH_STRAIGHT && outputPWML == 210 && outputPWMR == 210,
+          "Dashed gap right after Fibonacci marker drives dead straight (no false right pivot!)");
+  }
+
+  // L5c: Robotex 15 mm thin line lighting only 1 center sensor (S7) MUST still clear exitDir!
+  {
+    setupNominalCalibration(true);
+    velocityPWM = 150;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC("..##............");
+    for (int k = 0; k < 5; k++) stepControlLoop();
+    CHECK(trackState.exitDir == DIR_LEFT, "Left offset sets exitDir=DIR_LEFT before Robotex thin-line test");
+    setPatternADC(".......#........");  // 1-sensor 15mm center line
+    for (int k = 0; k < CENTER_CLEAR_FRAMES; k++) stepControlLoop();
+    CHECK(trackState.exitDir == DIR_CENTER, "Robotex 15mm 1-sensor center line clears exitDir back to DIR_CENTER");
   }
 
   // L6: Differential-preserving motor saturation verification
@@ -556,27 +604,61 @@ static void testMebstartAndSafety() {
   CHECK(!isRunning && outputPWML == 0 && outputPWMR == 0 && outputPWMImp == 0 && !TestBoard::motorDriverEnabled,
         "STOP during reverse/pivot cuts immediately without lurching forward");
 
-  // Failsafe test: 1200 ms continuous all-white -> cuts power
+  // Failsafe test 1: Dash-straight all-white runaway cuts power at DASH_FAILSAFE_MS (500 ms)!
   setupNominalCalibration(true);
   velocityPWM = 150;
   runInit();
   setPatternADC("................");
-  for (int k = 0; k < 1700 && isRunning; k++) {
+  int dashFailsafeSteps = 0;
+  for (int k = 0; k < 1000 && isRunning; k++) {
     stepControlLoop();
+    dashFailsafeSteps++;
   }
-  CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0,
-        "1200 ms continuous all-white triggers hardware failsafe cutoff");
+  CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0 &&
+        dashFailsafeSteps < 750,
+        "MODE_DASH_STRAIGHT cuts off cleanly at DASH_FAILSAFE_MS (~500 ms, not 1200 ms runaway)");
 
-  // Failsafe test: 1200 ms continuous all-black (e.g. off track on black floor) -> cuts power
+  // Failsafe test 2: Off-track single-direction pivot cuts power at PIVOT_FAILSAFE_MS (600 ms)!
+  setupNominalCalibration(true);
+  velocityPWM = 150;
+  runInit();
+  warmUpLaunchRamp();
+  setPatternADC(".............##.");
+  for (int k = 0; k < 5; k++) stepControlLoop();
+  setPatternADC("................");
+  int pivotFailsafeSteps = 0;
+  for (int k = 0; k < 1200 && isRunning; k++) {
+    stepControlLoop();
+    pivotFailsafeSteps++;
+  }
+  CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0 &&
+        pivotFailsafeSteps < 900,
+        "Off-track pivot cuts off cleanly at PIVOT_FAILSAFE_MS (~600 ms, prevents multi-rev backward relock)");
+
+  // Failsafe test 3: Dark off-track surface with 13 dark sensors (previously bypassed >=15!) cuts at INTERSECTION_FAILSAFE_MS (450 ms)!
+  setupNominalCalibration(true);
+  velocityPWM = 150;
+  runInit();
+  setPatternADC(".#############..");  // 13 dark sensors -> MODE_INTERSECTION
+  int darkFailsafeSteps = 0;
+  for (int k = 0; k < 900 && isRunning; k++) {
+    stepControlLoop();
+    darkFailsafeSteps++;
+  }
+  CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0 &&
+        darkFailsafeSteps < 700,
+        "13-sensor dark off-track floor triggers INTERSECTION_FAILSAFE_MS (~450 ms) cutoff");
+
+  // Failsafe test 4: Full 16-sensor all-black cuts at INTERSECTION_FAILSAFE_MS (450 ms)!
   setupNominalCalibration(true);
   velocityPWM = 150;
   runInit();
   setPatternADC("################");
-  for (int k = 0; k < 1700 && isRunning; k++) {
+  for (int k = 0; k < 900 && isRunning; k++) {
     stepControlLoop();
   }
   CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0,
-        "1200 ms continuous all-black triggers hardware failsafe cutoff");
+        "All-black off-track surface triggers INTERSECTION_FAILSAFE_MS cutoff");
 
   // ADC stuck fault -> immediate motor cutoff
   setupNominalCalibration(true);
@@ -1218,6 +1300,20 @@ static void testAdversarialFullLapAndEdgeCases() {
     printf("  [Extreme 48-deg Acute V-Hairpins] 150PWM=%d (%.2fs)  210PWM=%d (%.2fs)\n",
            r150.reachedGoal ? 1 : 0, r150.timeSec, r210.reachedGoal ? 1 : 0, r210.timeSec);
     CHECK(r150.reachedGoal && r210.reachedGoal, "Extreme 48-deg acute V-hairpins completed at 150 & 210 PWM");
+  }
+
+  // Tilted + Intersection (12-deg yaw approach right into perpendicular crossing at 100 & 210 PWM!)
+  {
+    std::vector<Seg> crossTrack;
+    crossTrack.push_back({0, 0, 500, 0});        // main straight line
+    crossTrack.push_back({220, -250, 220, 250}); // perpendicular + crossing bar at x=220
+    const double yaw12 = 12.0 * M_PI / 180.0;
+    const SimResult c100 = runClosedLoopTrackSim(crossTrack, 80, -8, yaw12, 460, 0, 100, 11, 211, 3.0);
+    const SimResult c210 = runClosedLoopTrackSim(crossTrack, 80, -8, yaw12, 460, 0, 210, 11, 211, 3.0);
+    printf("  [Tilted +12-deg + Intersection] 100PWM=%d (inter=%d)  210PWM=%d (inter=%d)\n",
+           c100.reachedGoal ? 1 : 0, c100.interFrames, c210.reachedGoal ? 1 : 0, c210.interFrames);
+    CHECK(c100.reachedGoal && c100.interFrames > 0 && c210.reachedGoal && c210.interFrames > 0,
+          "12-deg tilted + intersection goes straight through without false 90-deg corner turn");
   }
 
   // 32-bit millis() & micros() unsigned wrap-around safety test

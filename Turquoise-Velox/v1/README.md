@@ -62,11 +62,11 @@ Eski sürümlerdeki `15 ms` köşe köprüsü, `120 ms` kesik zamanlayıcısı, 
 | **Normal Çizgi (`PAT_LINE`)** | Tek küme (1–6 sensör, uç `S0` ve `S15` dahil!) | Sabit-nokta tam-sayı PD + diferansiyel koruyan motor karıştırma |
 | **Beyaz Boşluk — Merkezden Çıkış (`MODE_DASH_STRAIGHT`)** | Beyaza çıkmadan önce siyah çizgi yalnızca merkez koridordaydı (`S5..S10`, `±2200`) | **Hiçbir yere sapmadan tam düz devam** (`L = R = base`). Tek karelik gürültü elenir; 2 ardışık tutarlı karede tekrar PD'ye geçer |
 | **Beyaz Boşluk — Soldan / Sağdan Çıkış (`MODE_TURN_LEFT` / `RIGHT`)** | Beyaza çıkmadan önce çizgi merkezden sola (`S0..S4`) veya sağa (`S11..S15`), ya da 90°/V-köşe koluna kaymıştı | **0 ms gecikmesiz** anında dar eksenli pivot (`+outer / -inner`). Çizgi görüldüğü ilk karede dönüş frenlenir (aşım önlenir), 2. tutarlı karede türev sıfırlanarak PD'ye dönülür |
-| **90° L-Köşe Kolu (`PAT_CORNER_LEFT` / `RIGHT`)** | Yalnız tek taraf siyah (`S0..S8` veya `S7..S15`), karşı taraf tamamen beyaz | Kesişimle **asla karıştırılmaz**. 3 ardışık karede (2.25 ms) teyit edilip hedef dış kenara kaydırılır; çizgi kaybedilmeden erken ve keskin dönüş başlatılır |
+| **90° L-Köşe Kolu (`PAT_CORNER_LEFT` / `RIGHT`)** | Yalnız tek taraf siyah (`S0..S8` veya `S7..S15`), karşı taraf tamamen beyaz | Kesişimle **asla karıştırılmaz**. 5 ardışık karede (3.75 ms) teyit edilip eğik `+` kesişim başlangıçları elenir; teyit sonrası hedef dış kenara kaydırılarak erken ve keskin dönüş başlatılır |
 | **Artı Kesişim / Loop Geçişi (`MODE_INTERSECTION`)** | Hem sol (`S0..S5 ≥ 2`) hem sağ (`S10..S15 ≥ 2`) siyah veya `≥ 13` sensör siyah | **Hiç sapmadan tam düz devam** (`L = R = base`). Eğik çıkıştaki tek taraflı artı kolu yoksayılır; dar çıkış çizgisi (`≤ 5` sensör) 2 kare görülünce **anında** (~1.5 ms) kilidi açar |
-| **Ayrık Çoklu Küme (`PAT_SPLIT`)** | Arada `≥ 2` beyaz sensörlü birden fazla siyah blok (ör. akut V-köşe yaklaşımı) | Önceki konuma en yakın küme pürüzsüz izlenir; tek taraftaki ikincil kolun yönü `exitDir` hafızasına işlenir |
+| **Ayrık Çoklu Küme (`PAT_SPLIT`)** | Arada `≥ 2` beyaz sensörlü birden fazla siyah blok (ör. akut V-köşe yaklaşımı veya Fibonacci işaret karesi) | Önceki konuma en yakın küme pürüzsüz izlenir; yalnız yakınlaşan V-kolu (`≤ 4200` ≈ 33.6 mm) `exitDir` hafızasına işlenir — 40 mm uzaktaki Fibonacci 2×2 cm işaret kareleri ve komşu parkur çizgileri dönüş tetiklemez |
 
-*(Not: Yalnızca donanım güvenliği için 1200 ms kesintisiz pist-dışı tam-beyaz veya sonsuz tam-siyah emniyet kesmesi ve 20 ms döngü kilitlenmesi / ADC arıza kesmesi bulunur; bunlar sürüş manevrasını asla değiştirmez.)*
+*(Not: Yalnızca donanım güvenliği için mod-bazlı emniyet kesmeleri bulunur — düz beyaz kaçışta `500 ms`, tek yönlü pist-dışı pivotta `600 ms`, pist-dışı koyu zemin / takılı kesişimde `450 ms`, döngü kilitlenmesinde `20 ms` ve ADC arızasında anında kesme; bunlar normal sürüş manevralarını değiştirmez.)*
 
 ---
 
@@ -74,14 +74,15 @@ Eski sürümlerdeki `15 ms` köşe köprüsü, `120 ms` kesik zamanlayıcısı, 
 
 1. **Gerçek 1333 Hz (750 µs) Döngü Bütçesi:**
    - Eski `gpt-v5` loglarında her döngü 1150–1448 µs sürüp %100 bütçe aşımı yaşıyordu (sensör başına çift ADC okuma + `micros()` polling).
-   - `v1` ADC'yi sürekli açık tutar (`ADEN=1`), MUX kanalını okuma biter bitmez sonraki sensöre çevirip yerleşme süresini veri işleme ile üst üste bindirir, `micros()` yerine çevrim sayacı zaman aşımı kullanır ve kontrol döngüsünde **sıfır `float`** / sensör döngüsünde **sıfır bölme** çalıştırır.
+   - `v1` ADC'yi sürekli açık tutar (`ADEN=1`), MUX kanalını okuma biter bitmez sonraki sensöre çevirip `8 µs` tedbirli yerleşme payı (~11–12 µs toplam yerleşme) ile komşu kanal sızmasını önler, `micros()` yerine çevrim sayacı zaman aşımı kullanır ve kontrol döngüsünde **sıfır `float`** / sensör döngüsünde **sıfır bölme** çalıştırır.
 2. **Hızlı ve Dengeli Kalibrasyon:**
    - Eski 80 taramalık (~88 ms) toplama penceresi hızlı el süpürmesinde 20 mm siyah çizgiyi kaçırıyordu (`gpt-v5` Seq 1/3/8 loglarında görülen düşük kontrastlı tekil sensör hatası).
    - `v1` 3-örnekli medyan + 2 ardışık teyit (~1.8 ms) kullanarak hem anlık paraziti eler hem de hızlı süpürmede 16 sensörün tamamında gerçek siyah/beyaz sınırlarını yakalar.
    - Denge kapısı (`CAL_MIN_CONTRAST = 40`, `CAL_MIN_BALANCE_PCT = %35`) herhangi bir sensörün eksik kalibrasyonla piste çıkmasını engeller.
-3. **Değişken Yarışma Aydınlatmasına Dayanıklılık:**
-   - Sensör başına tam `[min..max] → [0..255]` Q8 sabit-nokta normalizasyonunun ardından, her karede anlık taban/tepe kontrastı (`frameMax - frameMin ≥ 70`) varsa **0 kare gecikmeli dinamik eşik** uygulanır (gölge veya parlak spot parlamasında çizgi kaybolmaz).
+3. **Değişken Yarışma Aydınlatmasına Dayanıklılık (Gölge Korumalı):**
+   - Sensör başına tam `[min..max] → [0..255]` Q8 sabit-nokta normalizasyonunun ardından, her karede hem anlık kontrast (`frameMax - frameMin ≥ 70`) hem de gerçek çizgi tepe şartı (`frameMax ≥ 100`) sağlanırsa **0 kare gecikmeli dinamik eşik** uygulanır. Bu sayede parlak spot parlamasında (~%60 kontrast kaybına kadar) çizgi kaybolmazken, beyaz boşluktaki gölge/ek yeri gradyanları hayalet siyah çizgiye dönüşmez.
    - Tam beyaz boşluk veya tam siyah kesişim gibi tekdüze karelerde ise yavaş takip edilen ortam taban/tepe orta noktası (`ambientFloorQ4 / ambientPeakQ4`) kullanılır.
+   - Merkez temizleme mantığı 1–4 aktif sensörü desteklediğinden hem **20 mm Fibonacci** hem de **15 mm Robotex** çizgileriyle uyumludur.
 4. **Diferansiyel Koruyan Motor Karıştırma (`mixDifferentialMotors`):**
    - `210–250 PWM` gibi yüksek taban hızlarda ileri sınır (`250`) aşıldığında taşan miktar iç tekeri yavaşlatmaya/terslemeye aktarılır; robot düzlükte tam seçili hızda giderken virajda direksiyon torkunu %100 koruyup otomatik yavaşlar.
 

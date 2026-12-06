@@ -1,25 +1,29 @@
 /*
-  RunControl.ino - MEBSTART + 8m Rail-Straight Sprint + 3-Stage Autonomous Brake
+  RunControl.ino - MEBSTART Instant Drag-Launch + 8m Sprint + 4-Stage Safe Active Brake
   Turquoise-Velox IZTECH
 
-  MEBSTART / Kumanda Behavior (100% preserved):
+  MEBSTART / Kumanda Behavior (optimized for simultaneous 2-robot drag launch):
     WAIT_IDLE (5V stable 50 ms) -> ARMED (LED0 blink, SW1/SW2 speed)
-    -> Kumanda 1st press (0V stable 60 ms) -> PREVACUUM (1s ramp, cancellable)
-    -> RUN (all LEDs ON, 250 ms anti-wheelspin ramp, straight-line PD)
-    -> AUTONOMOUS FINISH BRAKE (when all 16 sensors read white):
-         [Stage 0] FINISH_CLEAR_DELAY_MS: rear clears finish line, turbine boosts to 215
-         [Stage 1] BRAKE_REVERSE_TIME_MS: tapered reverse pulse + 215 vacuum downforce
-         [Stage 2] BRAKE_HOLD_TIME_MS:    coil short-brake (INH=1, 0 PWM) + 215 vacuum clamp
-         [Stage 3] PERMANENT LOCKOUT (motors=0, turbine=0, INH=0)
-    -> Referee Kumanda STOP (5V stable 80 ms) or SW1+SW2 emergency -> safe stop & lockout.
+    -> Kumanda 1st press (0V stable 30 ms)
+    -> IMMEDIATE RUN (ZERO 1s standstill pre-vacuum! All LEDs ON; wheels ramp 250 ms
+       and suction turbine ramps 180 ms in parallel for instant drag-race reaction)
+    -> AUTONOMOUS FINISH BRAKE (when all 16 sensors read white for 6 frames after 900 ms):
+         [Stage 0] FINISH_CLEAR_DELAY_MS (15 ms): rear clears finish line, turbine boosts to 215
+         [Stage 1] BRAKE_PRE_SHORT_MS (30 ms):    short-brake buffer (INH=1, 0 PWM) + 215 vacuum
+         [Stage 2] BRAKE_REVERSE_TIME_MS (150 ms): soft ramp-in (20 ms) + tapered reverse + 215 vacuum
+         [Stage 3] BRAKE_HOLD_TIME_MS (350 ms):   coil short-brake (INH=1, 0 PWM) + 215 vacuum clamp
+         [Stage 4] PERMANENT LOCKOUT (motors=0, turbine=0, INH=0)
+    -> Referee Kumanda STOP (5V stable 80 ms, active in ALL phases including braking)
+       or SW1+SW2 emergency -> safe stop & permanent lockout.
 */
 
 enum SprintPhase : byte {
-  PHASE_SPRINT = 0,       // 8m straight-line sprint tracking
-  PHASE_FINISH_CLEAR = 1, // Stage 0: brief straight coast so 24.5cm rear clears finish line
-  PHASE_FINISH_REV = 2,   // Stage 1: tapered reverse-thrust active braking + max vacuum
-  PHASE_FINISH_HOLD = 3,  // Stage 2: electromagnetic short-brake + max vacuum clamp
-  PHASE_REMOTE_STOP = 4   // Controlled ramp-down on referee STOP
+  PHASE_SPRINT = 0,           // 8m straight-line sprint tracking
+  PHASE_FINISH_CLEAR = 1,     // Stage 0: brief straight coast so 24.5cm rear clears finish line
+  PHASE_FINISH_SHORT_PRE = 2, // Stage 1: electromagnetic short-brake buffer before reverse torque
+  PHASE_FINISH_REV = 3,       // Stage 2: soft ramp-in + tapered reverse active braking + max vacuum
+  PHASE_FINISH_HOLD = 4,      // Stage 3: electromagnetic short-brake + max vacuum clamp
+  PHASE_REMOTE_STOP = 5       // Controlled ramp-down on referee STOP during sprint
 };
 
 // Run state
@@ -47,6 +51,7 @@ int brakeReversePeakPWM = 0;
 // PWM
 int velocityPWM = BASE_VELOCITY_PWM;
 int velPWMDecrement = 0;
+int impPWMDecrement = 0;
 int outputPWML = 0;
 int outputPWMR = 0;
 int outputPWMImp = 0;
@@ -91,8 +96,9 @@ void runInit() {
 
   outputPWML = 0;
   outputPWMR = 0;
-  outputPWMImp = IMPELLER_RUN_PWM;
+  outputPWMImp = 0;
   velPWMDecrement = velocityPWM;
+  impPWMDecrement = IMPELLER_RUN_PWM;
 
   stopInitialPWML = 0;
   stopInitialPWMR = 0;
@@ -110,7 +116,7 @@ void runInit() {
   lastControlSampleUs = previousLooptime_us;
   controlDeltaUs = DERIVATIVE_REFERENCE_US;
 
-  setPWM_Impeller(IMPELLER_RUN_PWM);
+  setPWM_Impeller(0);
 }
 
 void updateVelocityLaunchRamp() {
@@ -120,6 +126,15 @@ void updateVelocityLaunchRamp() {
     } else {
       velPWMDecrement = velocityPWM -
                         (int)(((uint32_t)velocityPWM * elapsedTime) / RUN_VELOCITY_RAMP_TIME_MS);
+    }
+  }
+
+  if (sprintPhase == PHASE_SPRINT && impPWMDecrement > 0) {
+    if (elapsedTime >= RUN_IMPELLER_RAMP_TIME_MS) {
+      impPWMDecrement = 0;
+    } else {
+      impPWMDecrement = IMPELLER_RUN_PWM -
+                        (int)(((uint32_t)IMPELLER_RUN_PWM * elapsedTime) / RUN_IMPELLER_RAMP_TIME_MS);
     }
   }
 }
@@ -163,6 +178,8 @@ void enterAutonomousFinishBrake() {
   phaseStartTime = currentTime;
   if (FINISH_CLEAR_DELAY_MS > 0UL) {
     sprintPhase = PHASE_FINISH_CLEAR;
+  } else if (BRAKE_PRE_SHORT_MS > 0UL) {
+    sprintPhase = PHASE_FINISH_SHORT_PRE;
   } else if (BRAKE_REVERSE_TIME_MS > 0UL) {
     sprintPhase = PHASE_FINISH_REV;
   } else {
@@ -178,7 +195,9 @@ void updateFinishBrakeSequence() {
     // while the suction turbine is already spooling up to 215 PWM max downforce!
     if (phaseDt >= FINISH_CLEAR_DELAY_MS) {
       phaseStartTime = currentTime;
-      sprintPhase = (BRAKE_REVERSE_TIME_MS > 0UL) ? PHASE_FINISH_REV : PHASE_FINISH_HOLD;
+      if (BRAKE_PRE_SHORT_MS > 0UL) sprintPhase = PHASE_FINISH_SHORT_PRE;
+      else if (BRAKE_REVERSE_TIME_MS > 0UL) sprintPhase = PHASE_FINISH_REV;
+      else sprintPhase = PHASE_FINISH_HOLD;
     } else {
       int coastPWM = velocityPWM - velPWMDecrement;
       if (coastPWM < 0) coastPWM = 0;
@@ -190,16 +209,45 @@ void updateFinishBrakeSequence() {
     }
   }
 
+  if (sprintPhase == PHASE_FINISH_SHORT_PRE) {
+    // Stage 1: Electromagnetic short-brake buffer (INH=1, 0 PWM) + 215 PWM max vacuum!
+    // Bleeds off peak speed & back-EMF cleanly before reverse torque arrives (protects
+    // 7.4V Coreless 1023 brushes, pinions, and 3S power rail from plug-braking spikes).
+    const unsigned long preDt = currentTime - phaseStartTime;
+    if (preDt >= BRAKE_PRE_SHORT_MS) {
+      phaseStartTime = currentTime;
+      sprintPhase = (BRAKE_REVERSE_TIME_MS > 0UL) ? PHASE_FINISH_REV : PHASE_FINISH_HOLD;
+    } else {
+      outputPWML = 0;
+      outputPWMR = 0;
+      outputPWMImp = IMPELLER_BRAKE_PWM;
+      engageShortBrake();
+      setPWM_Impeller(outputPWMImp);
+      return;
+    }
+  }
+
   if (sprintPhase == PHASE_FINISH_REV) {
-    // Stage 1: Tapered reverse braking pulse (-brakeReversePeakPWM -> 0) + max vacuum!
-    // Equal L & R PWM keeps the robot arrow-straight inside its lane while shedding speed fast.
+    // Stage 2: Soft ramp-in (0 -> -peak) then tapered reverse pulse (-peak -> 0) + max vacuum!
+    // Equal L & R PWM keeps the robot arrow-straight inside its lane without harsh wheel lockup.
     const unsigned long revDt = currentTime - phaseStartTime;
     if (revDt >= BRAKE_REVERSE_TIME_MS) {
       phaseStartTime = currentTime;
       sprintPhase = PHASE_FINISH_HOLD;
     } else {
-      const unsigned long remain = BRAKE_REVERSE_TIME_MS - revDt;
-      const int revCmd = -(int)(((uint32_t)brakeReversePeakPWM * remain) / BRAKE_REVERSE_TIME_MS);
+      int revMag = 0;
+      if (BRAKE_REVERSE_RAMP_IN_MS > 0UL && revDt < BRAKE_REVERSE_RAMP_IN_MS) {
+        revMag = (int)(((uint32_t)brakeReversePeakPWM * (revDt + 1UL)) / BRAKE_REVERSE_RAMP_IN_MS);
+      } else {
+        const unsigned long taperSpan =
+            (BRAKE_REVERSE_TIME_MS > BRAKE_REVERSE_RAMP_IN_MS)
+                ? (BRAKE_REVERSE_TIME_MS - BRAKE_REVERSE_RAMP_IN_MS)
+                : BRAKE_REVERSE_TIME_MS;
+        const unsigned long remain = BRAKE_REVERSE_TIME_MS - revDt;
+        revMag = (int)(((uint32_t)brakeReversePeakPWM * remain) / taperSpan);
+      }
+      if (revMag > brakeReversePeakPWM) revMag = brakeReversePeakPWM;
+      const int revCmd = -revMag;
       outputPWML = revCmd;
       outputPWMR = revCmd;
       outputPWMImp = IMPELLER_BRAKE_PWM;
@@ -209,11 +257,11 @@ void updateFinishBrakeSequence() {
   }
 
   if (sprintPhase == PHASE_FINISH_HOLD) {
-    // Stage 2: Electromagnetic coil short-brake (INH=1, L=0, R=0) + max vacuum clamp!
+    // Stage 3: Electromagnetic coil short-brake (INH=1, L=0, R=0) + max vacuum clamp!
     // Kills final inertia completely with ZERO risk of rolling backward over the finish line.
     const unsigned long holdDt = currentTime - phaseStartTime;
     if (holdDt >= BRAKE_HOLD_TIME_MS) {
-      // Stage 3: Robot is dead stopped inside 1m zone -> cut power & permanent lockout!
+      // Stage 4: Robot is dead stopped inside 1m zone -> cut power & permanent lockout!
       requestStop(true);
       return;
     }
@@ -254,6 +302,7 @@ void updatePeriod() {
   }
 
   if (sprintPhase == PHASE_FINISH_CLEAR ||
+      sprintPhase == PHASE_FINISH_SHORT_PRE ||
       sprintPhase == PHASE_FINISH_REV ||
       sprintPhase == PHASE_FINISH_HOLD) {
     updateFinishBrakeSequence();
@@ -280,7 +329,9 @@ void updatePeriod() {
 
   int base = velocityPWM - velPWMDecrement;
   if (base < 0) base = 0;
-  outputPWMImp = IMPELLER_RUN_PWM;
+  int impCmd = IMPELLER_RUN_PWM - impPWMDecrement;
+  if (impCmd < 0) impCmd = 0;
+  outputPWMImp = impCmd;
 
   // 1) ALL 16 SENSORS WHITE -> Finish zone detection!
   if (activeSensorsCount == 0) {
@@ -336,7 +387,9 @@ void updatePeriod() {
                                  ? CONTROL_LOOP_PERIOD_US
                                  : controlDeltaUs;
   const int32_t normalizedDelta =
-      ((int32_t)filteredDeltaError * (int32_t)DERIVATIVE_REFERENCE_US) / (int32_t)dtUs;
+      (dtUs == DERIVATIVE_REFERENCE_US)
+          ? (int32_t)filteredDeltaError
+          : (((int32_t)filteredDeltaError * (int32_t)DERIVATIVE_REFERENCE_US) / (int32_t)dtUs);
 
   int32_t steerPWM = ((int32_t)error * KP_MILLI + normalizedDelta * KD_MILLI) / 1000L;
   if (steerPWM > SPRINT_MAX_STEER_PWM) steerPWM = SPRINT_MAX_STEER_PWM;
@@ -358,14 +411,15 @@ void serviceRunControl() {
   }
 
   // MEBSTART STOP: D4 HIGH (5V) sustained for STOP_SIGNAL_CONFIRM_MS (80 ms)
-  if (sprintPhase == PHASE_SPRINT) {
+  // Active across ALL phases (including autonomous finish braking!) for full safety compliance.
+  if (sprintPhase != PHASE_REMOTE_STOP) {
     if (readStartIdle()) {
       if (!stopHighPending) {
         stopHighPending = true;
         stopHighSince = currentTime;
       }
       if ((unsigned long)(currentTime - stopHighSince) >= STOP_SIGNAL_CONFIRM_MS) {
-        requestStop(false);
+        requestStop(sprintPhase != PHASE_SPRINT);
       }
     } else {
       stopHighPending = false;
@@ -389,119 +443,75 @@ void serviceRunControl() {
 }
 
 // =====================================================================
-//  MEBSTART Main State Machine (Exact Preserved Behavior)
+//  MEBSTART Main State Machine (Instant Drag-Race Launch, Zero 1s Wait!)
 // =====================================================================
 void run() {
-  bool started = false;
+  // 1) WAIT_IDLE: require stable 5V HIGH before arming (blocks stuck-LOW power-on)
+  setLEDS(0);
+  unsigned long highCount = 0;
+  while (highCount < START_IDLE_CONFIRM_MS) {
+    if (readStartIdle()) highCount++;
+    else highCount = 0;
+    delay(1);
+  }
 
-  while (!started) {
-    // 1) WAIT_IDLE: require stable 5V HIGH before arming
-    setLEDS(0);
-    unsigned long highCount = 0;
-    while (highCount < START_IDLE_CONFIRM_MS) {
-      if (readStartIdle()) highCount++;
-      else highCount = 0;
-      delay(1);
+  // 2) ARMED: LED0 slow blink, SW1 (-10) / SW2 (+10) speed selection, await LOW START
+  unsigned long lowSince = 0;
+  bool lowPending = false;
+  bool armedBlink = false;
+  unsigned long lastBlink = millis();
+
+  while (true) {
+    if (startSignalLow()) {
+      if (!lowPending) {
+        lowPending = true;
+        lowSince = millis();
+      }
+      if ((unsigned long)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
+    } else {
+      lowPending = false;
     }
 
-    // 2) ARMED: LED0 slow blink, SW1 (-10) / SW2 (+10) speed selection, await LOW START
-    unsigned long lowSince = 0;
-    bool lowPending = false;
-    bool armedBlink = false;
-    unsigned long lastBlink = millis();
+    if ((unsigned long)(millis() - lastBlink) >= 500UL) {
+      lastBlink = millis();
+      armedBlink = !armedBlink;
+      setLED_0(armedBlink);
+    }
 
-    while (true) {
-      if (startSignalLow()) {
-        if (!lowPending) {
-          lowPending = true;
-          lowSince = millis();
-        }
-        if ((unsigned long)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
-      } else {
-        lowPending = false;
-      }
-
-      if ((unsigned long)(millis() - lastBlink) >= 500UL) {
-        lastBlink = millis();
-        armedBlink = !armedBlink;
-        setLED_0(armedBlink);
-      }
-
-      if (readButton_1() && velocityPWM >= MIN_VELOCITY_PWM + VELOCITY_PWM_STEP) {
+    if (readButton_1()) {
+      if (velocityPWM >= MIN_VELOCITY_PWM + VELOCITY_PWM_STEP) {
         setLED_1(1);
         velocityPWM -= VELOCITY_PWM_STEP;
         while (readButton_1()) delay(10);
         delay(100);
         setLED_1(0);
-        lowPending = false;
-      } else if (readButton_2() && velocityPWM <= MAX_VELOCITY_PWM - VELOCITY_PWM_STEP) {
+      } else {
+        setLED_0(1);
+        setLED_1(1);
+        while (readButton_1()) delay(10);
+        delay(100);
+        setLED_1(0);
+      }
+      lowPending = false;
+    } else if (readButton_2()) {
+      if (velocityPWM <= MAX_VELOCITY_PWM - VELOCITY_PWM_STEP) {
         setLED_1(1);
         velocityPWM += VELOCITY_PWM_STEP;
         while (readButton_2()) delay(10);
         delay(100);
         setLED_1(0);
-        lowPending = false;
-      }
-    }
-
-    // 3) PREVACUUM: wheels=0, impeller ramps 0 -> IMPELLER_RUN_PWM over 1s (cancellable by STOP)
-    enableMotorDrivers();
-    setPWM_MotorL(0);
-    setPWM_MotorR(0);
-
-    const unsigned long vacStart = millis();
-    unsigned long highSince = 0;
-    bool highPending = false;
-    bool cancelled = false;
-
-    while ((unsigned long)(millis() - vacStart) < START_IMPELLER_RAMP_TIME_MS || highPending) {
-      if (readButton_1() && readButton_2()) {
-        requestStop(true);
-        disableRobot();
-        return;
-      }
-
-      const unsigned long vacElapsed = millis() - vacStart;
-      const unsigned long clampedElapsed =
-          (vacElapsed >= START_IMPELLER_RAMP_TIME_MS) ? START_IMPELLER_RAMP_TIME_MS : vacElapsed;
-      setPWM_Impeller((int)(((uint32_t)IMPELLER_RUN_PWM * clampedElapsed) / START_IMPELLER_RAMP_TIME_MS));
-      setLED_2(((vacElapsed / 100UL) % 2UL) != 0);
-
-      if (readStartIdle()) {
-        if (!highPending) {
-          highPending = true;
-          highSince = millis();
-        }
-        if ((unsigned long)(millis() - highSince) >= STOP_SIGNAL_CONFIRM_MS) {
-          cancelled = true;
-          break;
-        }
       } else {
-        highPending = false;
+        setLED_0(1);
+        setLED_1(1);
+        while (readButton_2()) delay(10);
+        delay(100);
+        setLED_1(0);
       }
+      lowPending = false;
     }
-
-    if (cancelled) {
-      setPWM_MotorL(0);
-      setPWM_MotorR(0);
-      setPWM_Impeller(0);
-      disableMotorDrivers();
-      setLEDS(0);
-      delay(100);
-      continue;
-    }
-
-    if (readButton_1() && readButton_2()) {
-      requestStop(true);
-      disableRobot();
-      return;
-    }
-
-    setPWM_Impeller(IMPELLER_RUN_PWM);
-    started = true;
   }
 
-  // 4) RUN: 8m sprint + autonomous 1m finish braking
+  // 3) IMMEDIATE RUN: 8m sprint + parallel wheel/turbine launch ramp (ZERO 1s standstill!)
   setLEDS(1);
   runInit();
 
@@ -509,7 +519,7 @@ void run() {
     serviceRunControl();
   }
 
-  // 5) PERMANENT LOCKOUT (robot sits completely motionless in 1m finish box)
+  // 4) PERMANENT LOCKOUT (robot sits completely motionless in 1m finish box)
   disableRobot();
 }
 

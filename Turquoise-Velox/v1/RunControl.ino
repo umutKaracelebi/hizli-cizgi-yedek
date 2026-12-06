@@ -204,14 +204,26 @@ void updatePeriod() {
   const SensorFrame frame = extractSensorFrame(sensorValues);
   const TrackDecision dec = trackLogicStep(trackState, frame);
 
-  // Pure hardware safety failsafe (NEVER changes maneuver; cuts power only if
-  // stuck continuously on all-white off-track OR endless all-black surface).
-  const bool offTrackSurface = (frame.pattern == PAT_BLANK) || (frame.activeCount >= 15);
-  if (offTrackSurface) {
+  // Pure hardware safety failsafes (NEVER alter driving maneuvers; cut power only if
+  // stuck off-track on endless white, runaway single-direction pivot, or dark floor/crossing):
+  //   - MODE_DASH_STRAIGHT:  DASH_FAILSAFE_MS (500 ms -> prevents multi-meter off-table flight)
+  //   - MODE_TURN_LEFT/RIGHT: PIVOT_FAILSAFE_MS (600 ms -> prevents multi-rev backward relock)
+  //   - MODE_INTERSECTION / >=13 dark sensors: INTERSECTION_FAILSAFE_MS (450 ms -> dark floor guard)
+  unsigned long activeFailsafeLimit = 0;
+  if (dec.mode == MODE_INTERSECTION || frame.activeCount >= 13) {
+    activeFailsafeLimit = INTERSECTION_FAILSAFE_MS;
+  } else if (frame.pattern == PAT_BLANK) {
+    if (dec.mode == MODE_DASH_STRAIGHT) activeFailsafeLimit = DASH_FAILSAFE_MS;
+    else if (dec.mode == MODE_TURN_LEFT || dec.mode == MODE_TURN_RIGHT) activeFailsafeLimit = PIVOT_FAILSAFE_MS;
+    else activeFailsafeLimit = LOST_LINE_FAILSAFE_MS;
+  }
+
+  if (activeFailsafeLimit > 0UL) {
+    if (activeFailsafeLimit > LOST_LINE_FAILSAFE_MS) activeFailsafeLimit = LOST_LINE_FAILSAFE_MS;
     if (!failsafeTimerActive) {
       failsafeTimerActive = true;
       failsafeStartTime = currentTime;
-    } else if ((unsigned long)(currentTime - failsafeStartTime) >= LOST_LINE_FAILSAFE_MS) {
+    } else if ((unsigned long)(currentTime - failsafeStartTime) >= activeFailsafeLimit) {
       requestStop(true);
       return;
     }
@@ -255,7 +267,9 @@ void updatePeriod() {
                                    ? CONTROL_LOOP_PERIOD_US
                                    : controlDeltaUs;
     const int32_t normalizedDelta =
-        ((int32_t)filteredDeltaError * (int32_t)DERIVATIVE_REFERENCE_US) / (int32_t)dtUs;
+        (dtUs == DERIVATIVE_REFERENCE_US)
+            ? (int32_t)filteredDeltaError
+            : (((int32_t)filteredDeltaError * (int32_t)DERIVATIVE_REFERENCE_US) / (int32_t)dtUs);
 
     int32_t steerPWM = ((int32_t)error * KP_MILLI + normalizedDelta * KD_MILLI) / 1000L;
     if (steerPWM > 1000L) steerPWM = 1000L;
@@ -348,24 +362,43 @@ void run() {
         setLED_0(armedBlink);
       }
 
-      if (readButton_1() && velocityPWM >= MIN_VELOCITY_PWM + VELOCITY_PWM_STEP) {
-        setLED_1(1);
-        velocityPWM -= VELOCITY_PWM_STEP;
-        while (readButton_1()) delay(10);
-        delay(100);
-        setLED_1(0);
+      if (readButton_1()) {
+        if (velocityPWM >= MIN_VELOCITY_PWM + VELOCITY_PWM_STEP) {
+          setLED_1(1);
+          velocityPWM -= VELOCITY_PWM_STEP;
+          while (readButton_1()) delay(10);
+          delay(100);
+          setLED_1(0);
+        } else {
+          // Visual limit cue (min speed reached)
+          setLED_0(1);
+          setLED_1(1);
+          while (readButton_1()) delay(10);
+          delay(100);
+          setLED_1(0);
+        }
         lowPending = false;
-      } else if (readButton_2() && velocityPWM <= MAX_VELOCITY_PWM - VELOCITY_PWM_STEP) {
-        setLED_1(1);
-        velocityPWM += VELOCITY_PWM_STEP;
-        while (readButton_2()) delay(10);
-        delay(100);
-        setLED_1(0);
+      } else if (readButton_2()) {
+        if (velocityPWM <= MAX_VELOCITY_PWM - VELOCITY_PWM_STEP) {
+          setLED_1(1);
+          velocityPWM += VELOCITY_PWM_STEP;
+          while (readButton_2()) delay(10);
+          delay(100);
+          setLED_1(0);
+        } else {
+          // Visual limit cue (max speed reached)
+          setLED_0(1);
+          setLED_1(1);
+          while (readButton_2()) delay(10);
+          delay(100);
+          setLED_1(0);
+        }
         lowPending = false;
       }
     }
 
     // 3) PREVACUUM: drivers awake, wheels at 0, impeller ramps 0 -> IMPELLER_PWM over 1s
+    setLEDS(0);  // clear ARMED LED0 state cleanly before LED2 pre-vacuum blink
     enableMotorDrivers();
     setPWM_MotorL(0);
     setPWM_MotorR(0);

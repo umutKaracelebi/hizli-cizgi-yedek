@@ -82,8 +82,11 @@ const bool areMotorsEnabled = true;
 #define CONTROL_MAX_PWM_FORWARD 250
 #define CONTROL_MAX_PWM_BACKWARD (-120)
 
-// Pure hardware safety failsafe (NEVER changes driving maneuver; only cuts power off-track)
-#define LOST_LINE_FAILSAFE_MS 1200UL  // continuous all-white or endless all-black cutoff
+// Pure hardware safety failsafes (NEVER alter driving maneuvers; only cut power off-track)
+#define DASH_FAILSAFE_MS 500UL          // continuous all-white straight runaway cutoff (covers 60mm gaps even at 60 PWM)
+#define PIVOT_FAILSAFE_MS 600UL         // continuous single-direction off-track pivot cutoff (prevents multi-spin runaway)
+#define INTERSECTION_FAILSAFE_MS 450UL  // endless dark-floor / stuck-intersection cutoff (covers >=13 dark sensors)
+#define LOST_LINE_FAILSAFE_MS 1200UL    // overall upper safety ceiling
 
 //  ====================================================
 //  S E N S O R   &   L I G H T I N G   P A R A M E T E R S
@@ -102,6 +105,7 @@ const bool areMotorsEnabled = true;
 
 // Dynamic ambient-light compensation (0..255 normalized per-sensor scale)
 #define DYNAMIC_MIN_CONTRAST 70        // frameMax - frameMin needed to trust live contrast
+#define DYNAMIC_MIN_PEAK 100           // minimum frameMax to treat contrast as a real line (blocks white-floor shadow gradients)
 #define DYNAMIC_NOISE_MARGIN 24        // minimum height above frameMin to be counted active
 #define AMBIENT_FLOOR_TRACK_MAX 115    // upper clamp for slow-tracked background floor
 #define AMBIENT_PEAK_TRACK_MIN 130     // lower clamp for slow-tracked line peak
@@ -114,13 +118,14 @@ const bool areMotorsEnabled = true;
 #define DASH_CENTER_HALF_BAND 2200     // |pos - 7500| > 2200 (or outside S5..S10) latches turn side
 #define DASH_CENTER_MIN_IDX 5          // all active sensors must lie in [5..10] for center corridor
 #define DASH_CENTER_MAX_IDX 10
-#define CENTER_CLEAR_HALF_BAND 1200    // Schmitt hysteresis: must return within +-1200 to clear turn
-#define CENTER_CLEAR_FRAMES 20         // consecutive centered frames (~15 ms) to clear turn/V-tip memory
+#define CENTER_CLEAR_HALF_BAND 1200    // Schmitt hysteresis: return within +-1200 clears turn memory
+#define CENTER_CLEAR_FRAMES 20         // consecutive centered frames (~15 ms) protects slow acute V-tips
+#define SPLIT_BRANCH_MAX_DIST 4200     // max distance (~33.6 mm) for acute V-leg memory; ignores 40 mm Fibonacci markers
 
 #define REACQUIRE_CONFIRM_FRAMES 2     // consecutive consistent frames to exit gap/turn/cross
 #define REACQUIRE_CONSISTENCY_BAND 2200
 
-#define CORNER_CONFIRM_FRAMES 3        // consecutive unilateral-arm frames to engage corner carve
+#define CORNER_CONFIRM_FRAMES 5        // consecutive unilateral-arm frames (~3.75 ms) to reject tilted + crossings
 #define CORNER_EDGE_WEIGHT_PCT 65      // blend toward outer edge (0=centroid, 100=outermost sensor)
 
 #define TURN_RECOVERY_MIN_OUTER 95     // minimum outer wheel PWM during corner-loss pivot

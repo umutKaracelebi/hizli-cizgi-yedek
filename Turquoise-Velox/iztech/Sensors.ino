@@ -22,7 +22,8 @@
 #define ADC_MAX_VALUE 0xFF
 
 #define ADC_WAIT_MAX_ITERS 600U
-#define MUX_SETTLE_US 4
+// Conservative MUX settling pad (~11-12 us total with loop + 1.5 us S/H -> prevents crosstalk)
+#define MUX_SETTLE_US 8
 
 byte maxSensorValues[TOTAL_SENSORS];
 byte minSensorValues[TOTAL_SENSORS];
@@ -284,7 +285,9 @@ void processCalibratedSensors() {
   byte activeTop;
   bool allowDetection = true;
 
-  if (frameContrast >= DYNAMIC_MIN_CONTRAST && frameMin <= AMBIENT_FLOOR_TRACK_MAX) {
+  if (frameContrast >= DYNAMIC_MIN_CONTRAST &&
+      frameMin <= AMBIENT_FLOOR_TRACK_MAX &&
+      frameMax >= DYNAMIC_MIN_PEAK) {
     uint16_t dynT = (uint16_t)frameMin + (((uint16_t)frameContrast * (uint16_t)SENSORS_THRESHOLD_PCT) / 100U);
     if (dynT < (uint16_t)frameMin + DYNAMIC_NOISE_MARGIN) {
       dynT = (uint16_t)frameMin + DYNAMIC_NOISE_MARGIN;

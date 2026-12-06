@@ -34,6 +34,9 @@
 #ifndef CENTER_CLEAR_FRAMES
 #define CENTER_CLEAR_FRAMES 20
 #endif
+#ifndef SPLIT_BRANCH_MAX_DIST
+#define SPLIT_BRANCH_MAX_DIST 4200
+#endif
 #ifndef REACQUIRE_CONFIRM_FRAMES
 #define REACQUIRE_CONFIRM_FRAMES 2
 #endif
@@ -41,7 +44,7 @@
 #define REACQUIRE_CONSISTENCY_BAND 2200
 #endif
 #ifndef CORNER_CONFIRM_FRAMES
-#define CORNER_CONFIRM_FRAMES 3
+#define CORNER_CONFIRM_FRAMES 5
 #endif
 #ifndef CORNER_EDGE_WEIGHT_PCT
 #define CORNER_EDGE_WEIGHT_PCT 65
@@ -319,9 +322,9 @@ static inline void updateExitMemory(TrackState &s, const SensorFrame &f,
     s.centerCleanStreak = 0;
   } else {
     // Strictly inside center corridor [S5..S10]: NEVER flip DIR_LEFT <-> DIR_RIGHT here.
-    // Schmitt-trigger hysteresis: require genuine full-width line (2..4 sensors) well-centered
-    // within +-CENTER_CLEAR_HALF_BAND for CENTER_CLEAR_FRAMES to clear turn/V-tip memory.
-    if (f.pattern == PAT_LINE && f.activeCount >= 2 && f.activeCount <= 4 && f.span <= 4 &&
+    // Schmitt-trigger hysteresis: allow 1..4 active sensors (supports 15 mm Robotex lines
+    // as well as 20 mm Fibonacci lines) well-centered within +-CENTER_CLEAR_HALF_BAND.
+    if (f.pattern == PAT_LINE && f.activeCount >= 1 && f.activeCount <= 4 && f.span <= 4 &&
         absDiffU16(trackedPos, LINE_CENTER_POSITION) <= CENTER_CLEAR_HALF_BAND) {
       if (s.centerCleanStreak < 255) s.centerCleanStreak++;
       if (s.centerCleanStreak >= CENTER_CLEAR_FRAMES) {
@@ -562,13 +565,14 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
     trackedPos = selectNearestClusterPos(f, s.lastLinePos, cStart, cEnd);
     resetD = true;
 
-    // Acute V-corner memory: if a secondary branch exists strictly on ONE side
-    // of the tracked line, latch its direction so passing the V-tip into white
-    // pivots cleanly onto the acute return leg instead of driving straight off!
+    // Acute V-corner memory: only latch a secondary branch if it is close enough to be a
+    // converging V-leg (<= SPLIT_BRANCH_MAX_DIST ~33.6 mm). Far-off 40 mm Fibonacci marker
+    // squares (5000 units) and neighboring parallel tracks are safely ignored!
     bool hasLeftBranch = false;
     bool hasRightBranch = false;
     for (uint8_t k = 0; k < f.clusterCount; k++) {
       if (f.clusters[k].startIdx == cStart && f.clusters[k].endIdx == cEnd) continue;
+      if (absDiffU16(f.clusters[k].position, trackedPos) > SPLIT_BRANCH_MAX_DIST) continue;
       if (f.clusters[k].position < trackedPos) hasLeftBranch = true;
       else if (f.clusters[k].position > trackedPos) hasRightBranch = true;
     }
