@@ -69,6 +69,7 @@ void disableMotorDrivers() {
   digitalWrite(INR1, 0);
   OCR1A = 0;
   OCR1B = 0;
+  OCR2A = 0;
   delayMicroseconds(T_STBY_US);
 }
 

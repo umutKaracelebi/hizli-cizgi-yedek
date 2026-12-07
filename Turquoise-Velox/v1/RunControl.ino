@@ -17,20 +17,20 @@
 // Run state
 bool isRunning = false;
 
-// Timing
-unsigned long previousLooptime_us = 0;
-unsigned long startTime = 0;
-unsigned long elapsedTime = 0;
-unsigned long lastControlSampleUs = 0;
-unsigned long controlDeltaUs = DERIVATIVE_REFERENCE_US;
-unsigned long stopHighSince = 0;
+// Timing (explicit 32-bit unsigned for identical wrap-around on AVR & 64-bit tests)
+uint32_t previousLooptime_us = 0;
+uint32_t startTime = 0;
+uint32_t elapsedTime = 0;
+uint32_t lastControlSampleUs = 0;
+uint32_t controlDeltaUs = DERIVATIVE_REFERENCE_US;
+uint32_t stopHighSince = 0;
 bool stopHighPending = false;
 
 // Control & geometry state
 TrackState trackState;
 int previousError = 0;
 int filteredDeltaError = 0;
-unsigned long failsafeStartTime = 0;
+uint32_t failsafeStartTime = 0;
 bool failsafeTimerActive = false;
 
 // PWM
@@ -42,7 +42,7 @@ int outputPWMImp = 0;
 
 // Controlled stop brake phase
 bool stopBrake_flag = false;
-unsigned long stopBrakeStartTime = 0;
+uint32_t stopBrakeStartTime = 0;
 int stopInitialPWML = 0;
 int stopInitialPWMR = 0;
 
@@ -138,12 +138,12 @@ void requestStop(bool immediate) {
 }
 
 void updateStopOutputs() {
-  const unsigned long dt = currentTime - stopBrakeStartTime;
+  const uint32_t dt = currentTime - stopBrakeStartTime;
   if (!isRunning || dt >= STOP_BRAKE_TIME_MS) {
     requestStop(true);
     return;
   }
-  const unsigned long remaining = STOP_BRAKE_TIME_MS - dt;
+  const uint32_t remaining = STOP_BRAKE_TIME_MS - dt;
   outputPWML = (int)(((uint32_t)stopInitialPWML * remaining) / STOP_BRAKE_TIME_MS);
   outputPWMR = (int)(((uint32_t)stopInitialPWMR * remaining) / STOP_BRAKE_TIME_MS);
   outputPWMImp = IMPELLER_PWM;
@@ -191,7 +191,7 @@ void updatePeriod() {
   }
 
   // Measure true control sample dt for accurate derivative scaling & stall protection
-  const unsigned long sampleUs = micros();
+  const uint32_t sampleUs = micros();
   controlDeltaUs = sampleUs - lastControlSampleUs;
   lastControlSampleUs = sampleUs;
   if (controlDeltaUs == 0) controlDeltaUs = CONTROL_LOOP_PERIOD_US;
@@ -207,15 +207,17 @@ void updatePeriod() {
   // Pure hardware safety failsafes (NEVER alter driving maneuvers; cut power only if
   // stuck off-track on endless white, runaway single-direction pivot, or dark floor/crossing):
   //   - MODE_DASH_STRAIGHT:  DASH_FAILSAFE_MS (500 ms -> prevents multi-meter off-table flight)
-  //   - MODE_TURN_LEFT/RIGHT: PIVOT_FAILSAFE_MS (600 ms -> prevents multi-rev backward relock)
+  //   - MODE_TURN_LEFT/RIGHT: PIVOT_FAILSAFE_MS (500 ms -> prevents multi-rev backward relock)
   //   - MODE_INTERSECTION / >=13 dark sensors: INTERSECTION_FAILSAFE_MS (450 ms -> dark floor guard)
-  unsigned long activeFailsafeLimit = 0;
+  uint32_t activeFailsafeLimit = 0;
   if (dec.mode == MODE_INTERSECTION || frame.activeCount >= 13) {
     activeFailsafeLimit = INTERSECTION_FAILSAFE_MS;
+  } else if (dec.mode == MODE_DASH_STRAIGHT) {
+    activeFailsafeLimit = DASH_FAILSAFE_MS;
+  } else if (dec.mode == MODE_TURN_LEFT || dec.mode == MODE_TURN_RIGHT) {
+    activeFailsafeLimit = PIVOT_FAILSAFE_MS;
   } else if (frame.pattern == PAT_BLANK) {
-    if (dec.mode == MODE_DASH_STRAIGHT) activeFailsafeLimit = DASH_FAILSAFE_MS;
-    else if (dec.mode == MODE_TURN_LEFT || dec.mode == MODE_TURN_RIGHT) activeFailsafeLimit = PIVOT_FAILSAFE_MS;
-    else activeFailsafeLimit = LOST_LINE_FAILSAFE_MS;
+    activeFailsafeLimit = LOST_LINE_FAILSAFE_MS;
   }
 
   if (activeFailsafeLimit > 0UL) {
@@ -223,7 +225,7 @@ void updatePeriod() {
     if (!failsafeTimerActive) {
       failsafeTimerActive = true;
       failsafeStartTime = currentTime;
-    } else if ((unsigned long)(currentTime - failsafeStartTime) >= activeFailsafeLimit) {
+    } else if ((uint32_t)(currentTime - failsafeStartTime) >= activeFailsafeLimit) {
       requestStop(true);
       return;
     }
@@ -263,9 +265,9 @@ void updatePeriod() {
     }
     previousError = error;
 
-    const unsigned long dtUs = (controlDeltaUs < CONTROL_LOOP_PERIOD_US)
-                                   ? CONTROL_LOOP_PERIOD_US
-                                   : controlDeltaUs;
+    const uint32_t dtUs = (controlDeltaUs < CONTROL_LOOP_PERIOD_US)
+                              ? CONTROL_LOOP_PERIOD_US
+                              : controlDeltaUs;
     const int32_t normalizedDelta =
         (dtUs == DERIVATIVE_REFERENCE_US)
             ? (int32_t)filteredDeltaError
@@ -299,7 +301,7 @@ void serviceRunControl() {
         stopHighPending = true;
         stopHighSince = currentTime;
       }
-      if ((unsigned long)(currentTime - stopHighSince) >= STOP_SIGNAL_CONFIRM_MS) {
+      if ((uint32_t)(currentTime - stopHighSince) >= STOP_SIGNAL_CONFIRM_MS) {
         requestStop(false);
       }
     } else {
@@ -309,8 +311,8 @@ void serviceRunControl() {
 
   if (!isRunning) return;
 
-  const unsigned long nowUs = micros();
-  const unsigned long dt = nowUs - previousLooptime_us;
+  const uint32_t nowUs = micros();
+  const uint32_t dt = nowUs - previousLooptime_us;
   if (dt < CONTROL_LOOP_PERIOD_US) return;
 
   if (dt >= CONTROL_STALL_STOP_US) {
@@ -332,18 +334,19 @@ void run() {
   while (!started) {
     // 1) WAIT_IDLE: require stable 5V HIGH idle signal before arming
     setLEDS(0);
-    unsigned long highCount = 0;
+    uint32_t highCount = 0;
     while (highCount < START_IDLE_CONFIRM_MS) {
       if (readStartIdle()) highCount++;
       else highCount = 0;
       delay(1);
     }
 
-    // 2) ARMED: LED0 slow blink, SW1/SW2 speed selection, await LOW START edge
-    unsigned long lowSince = 0;
+    // 2) ARMED: LED0 slow blink (ON immediately for clear visual cue), SW1/SW2 speed, await LOW START
+    uint32_t lowSince = 0;
     bool lowPending = false;
-    bool armedBlink = false;
-    unsigned long lastBlink = millis();
+    bool armedBlink = true;
+    setLED_0(true);
+    uint32_t lastBlink = millis();
 
     while (true) {
       if (startSignalLow()) {
@@ -351,12 +354,12 @@ void run() {
           lowPending = true;
           lowSince = millis();
         }
-        if ((unsigned long)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
+        if ((uint32_t)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
       } else {
         lowPending = false;
       }
 
-      if ((unsigned long)(millis() - lastBlink) >= 500UL) {
+      if ((uint32_t)(millis() - lastBlink) >= 500UL) {
         lastBlink = millis();
         armedBlink = !armedBlink;
         setLED_0(armedBlink);
@@ -397,41 +400,58 @@ void run() {
       }
     }
 
-    // 3) PREVACUUM: drivers awake, wheels at 0, impeller ramps 0 -> IMPELLER_PWM over 1s
+    // 3) PREVACUUM: keep wheel drivers asleep (INH=0, matches ATLAS 1.4.3 base -> zero
+    //    BTN9960LV wakeup surge/noise on 5V rail & hardware-guaranteed stationary wheels),
+    //    while suction impeller ramps 0 -> IMPELLER_PWM over 1 s.
     setLEDS(0);  // clear ARMED LED0 state cleanly before LED2 pre-vacuum blink
-    enableMotorDrivers();
     setPWM_MotorL(0);
     setPWM_MotorR(0);
 
-    const unsigned long vacStart = millis();
-    unsigned long highSince = 0;
+    const uint32_t vacStart = millis();
+    uint32_t highSince = 0;
     bool highPending = false;
     bool cancelled = false;
+    int lastImpPwm = -1;
+    bool lastLed2State = false;
 
-    while ((unsigned long)(millis() - vacStart) < START_IMPELLER_RAMP_TIME_MS || highPending) {
+    while (true) {
       if (readButton_1() && readButton_2()) {
         requestStop(true);
         disableRobot();
         return;
       }
 
-      const unsigned long vacElapsed = millis() - vacStart;
-      const unsigned long clampedElapsed =
+      const uint32_t nowMs = millis();
+      const uint32_t vacElapsed = nowMs - vacStart;
+      const uint32_t clampedElapsed =
           (vacElapsed >= START_IMPELLER_RAMP_TIME_MS) ? START_IMPELLER_RAMP_TIME_MS : vacElapsed;
-      setPWM_Impeller((int)(((uint32_t)IMPELLER_PWM * clampedElapsed) / START_IMPELLER_RAMP_TIME_MS));
-      setLED_2(((vacElapsed / 100UL) % 2UL) != 0);
+      const int impPwm =
+          (int)(((uint32_t)IMPELLER_PWM * clampedElapsed) / START_IMPELLER_RAMP_TIME_MS);
+      if (impPwm != lastImpPwm) {
+        lastImpPwm = impPwm;
+        setPWM_Impeller(impPwm);
+      }
+
+      const bool led2State = ((vacElapsed / 100UL) % 2UL) != 0;
+      if (led2State != lastLed2State) {
+        lastLed2State = led2State;
+        setLED_2(led2State);
+      }
 
       if (readStartIdle()) {
         if (!highPending) {
           highPending = true;
-          highSince = millis();
+          highSince = nowMs;
         }
-        if ((unsigned long)(millis() - highSince) >= STOP_SIGNAL_CONFIRM_MS) {
+        if ((uint32_t)(nowMs - highSince) >= STOP_SIGNAL_CONFIRM_MS) {
           cancelled = true;
           break;
         }
       } else {
         highPending = false;
+        if (vacElapsed >= START_IMPELLER_RAMP_TIME_MS) {
+          break;
+        }
       }
     }
 

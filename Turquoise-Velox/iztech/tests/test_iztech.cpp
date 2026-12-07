@@ -324,10 +324,52 @@ static void testFinishTriggerAndStages() {
   setPat(".......##.......");
   for (int k = 0; k < 1250; k++) stepOnce();
 
-  // Perpendicular finish bar (all 16 black) -> drives dead straight!
+  // Perpendicular finish bar (all 16 black) + tilted trailing-edge exit (S0..S5 -> S0..S1 -> all-white):
+  // MUST stay dead straight across BOTH bar and trailing wing with ZERO sideways steering kick!
   setPat("################");
   stepOnce();
   CHECK(sprintPhase == PHASE_SPRINT && outputPWML == 210 && outputPWMR == 210, "Finish bar drives dead straight");
+
+  setPat("######..........");  // tilted finish bar trailing edge (6 sensors on left wing)
+  stepOnce();
+  CHECK(sprintPhase == PHASE_SPRINT && outputPWML == 210 && outputPWMR == 210,
+        "Tilted finish bar trailing wing (S0..S5) holds dead straight (zero steering kick)");
+  setPat("##..............");  // final 2-sensor trailing tip before all-white
+  stepOnce();
+  CHECK(sprintPhase == PHASE_SPRINT && outputPWML == 210 && outputPWMR == 210,
+        "Tilted finish bar trailing tip (S0..S1) holds dead straight into brake zone");
+
+  // Also verify Start Bar wide-bar lock & clean inner-line release (ignoring trailing wing)!
+  {
+    setupCal();
+    velocityPWM = 210;
+    runInit();
+    setPat(".......##.......");
+    for (int k = 0; k < 400; k++) stepOnce();
+    setPat("################");
+    stepOnce();
+    CHECK(wideBarHold && outputPWML == 210 && outputPWMR == 210,
+          "Full Start/Finish bar engages wideBarHold straight lock");
+    setPat("####...##.......");  // Start Bar exit: outer wing (S0..S3) + clean inner line (S7..S8) -> tracks S7..S8!
+    stepOnce();
+    CHECK(!wideBarHold && outputPWML == 210 && outputPWMR == 210,
+          "Start Bar exit with clean inner outgoing line ignores trailing wing and tracks center smoothly");
+    setPat("........##......");  // off-center inner line (S8..S9) -> resumes normal PD!
+    stepOnce();
+    CHECK(!wideBarHold && outputPWML > outputPWMR,
+          "Off-center outgoing line after Start Bar resumes normal PD tracking immediately");
+  }
+
+  // Restore post-900ms finish-bar state before checking all-white 4-stage brake trigger
+  setupCal();
+  velocityPWM = 210;
+  runInit();
+  setPat(".......##.......");
+  for (int k = 0; k < 1250; k++) stepOnce();
+  setPat("################");
+  stepOnce();
+  setPat("######..........");
+  stepOnce();
 
   // All-white brake zone: 6 consecutive frames trigger Stage 0 (PHASE_FINISH_CLEAR) + max vacuum (215)!
   setPat("................");
@@ -469,6 +511,50 @@ static void testMebstartAndSafety() {
   }
   CHECK(!isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0 && thermalSteps < 10000,
         "7s runaway/3S thermal guard cuts motors and turbine strictly inside 8s manual limit");
+
+  // Startup no-line failsafe (NO_LINE_START_FAILSAFE_MS = 500 ms): placed off-line on white -> aborts at ~500 ms!
+  {
+    setupCal();
+    velocityPWM = 210;
+    runInit();
+    setPat("................");  // NEVER sees black line!
+    for (int k = 0; k < 2000 && isRunning; k++) {
+      stepOnce();
+    }
+    CHECK(!isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0 &&
+          elapsedTime >= NO_LINE_START_FAILSAFE_MS && elapsedTime <= NO_LINE_START_FAILSAFE_MS + 5UL,
+          "Startup no-line failsafe aborts cleanly at 500 ms instead of running blind for 7s");
+  }
+
+  // Mid-ramp finish brake speed scaling (short bench test < 250 ms): scales by actual ramped PWM!
+  {
+    setupCal();
+    velocityPWM = 210;
+    runInit();
+    velPWMDecrement = 105;  // halfway through launch ramp -> actual speed = 105 PWM (50%)
+    enterAutonomousFinishBrake();
+    CHECK(brakeReversePeakPWM >= 55 && brakeReversePeakPWM <= 70,
+          "Mid-ramp finish brake scales reverse thrust by actual ramped speed (~62 PWM, not 125 PWM)");
+  }
+
+  // Defense-in-depth: disableMotorDrivers() must also zero OCR2A directly!
+  {
+    setupCal();
+    setPWM_Impeller(215);
+    disableMotorDrivers();
+    CHECK(OCR2A == 0 && !TestBoard::motorDriverEnabled, "IZTECH disableMotorDrivers() zeroes OCR2A and INH");
+  }
+
+  // 32-bit micros() unsigned wrap-around safety test
+  {
+    setupCal();
+    TestBoard::nowUs = 0xFFFFFF00ULL;
+    velocityPWM = 180;
+    runInit();
+    setPat(".......##.......");
+    for (int k = 0; k < 25; k++) stepOnce();
+    CHECK(isRunning && !sensorReadFault, "IZTECH micros() 32-bit unsigned rollover handled with zero fault");
+  }
 
   // ADC fault cutoff
   setupCal();

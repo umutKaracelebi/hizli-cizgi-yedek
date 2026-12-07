@@ -27,8 +27,8 @@
 ## 3. Çalışma Mantığı
 
 - **Anında Eşzamanlı Kalkış (0 ms Ön-Vakum Beklemesi):** IZTECH Hızlı Çizgi'de iki robot hakem kumandasıyla aynı anda kalktığı için `START` (30 ms teyit) geldiği anda robot beklemeden kalkar; türbin (`180 ms`) ve tekerlekler (`250 ms`) paralel yumuşak rampayla devreye girer.
-- **Kesikli çizgi / kesişim / viraj durum makinesi yoktur** — yalnızca 8 m düz hat için 3S'de 4+ m/s hızda salınımsız, aşırı sönümlü (`KP=0.018`, `KD=0.650`, `±110` direksiyon tavanı) tam-sayı PD çalışır. 3S motor ısı koruması için koşu üst sınırı `7000 ms` (< kılavuz 8 sn limiti).
-- **Yatay Başlangıç / Bitiş Çizgisi:** `≥ 8` sensör birden siyah olduğunda robot hiç yalpalamadan dümdüz geçer.
+- **Kesikli çizgi / kesişim / viraj durum makinesi yoktur** — yalnızca 8 m düz hat için 3S'de 4+ m/s hızda salınımsız, aşırı sönümlü (`KP=0.018`, `KD=0.650`, `±110` direksiyon tavanı) tam-sayı PD çalışır. 3S motor ısı koruması için koşu üst sınırı `7000 ms` (< kılavuz 8 sn limiti); başlangıçta robot çizgi dışına konulup ilk `500 ms` boyunca hiç siyah görmezse (`NO_LINE_START_FAILSAFE_MS`) anında gücü keser.
+- **Yatay Başlangıç / Bitiş Çizgisi:** `≥ 8` sensörlü yatay bar algılandığında çıkış kilidi devreye girer; açılı çıkış kanatları temizlenip beyaz fren alanına (bitiş) veya merkezdeki temiz çıkış çizgisine (başlangıç) dönene kadar direksiyon tekmesi vurmadan dümdüz geçer.
 - **Parlama ve Gölge Korumalı Dinamik Işık (`Sensors.ino`):** Spor salonu spot ışığı altında parlak beyaz muşambada kontrast %55 düşse bile siyah çizgiyi kaybetmez; `DYNAMIC_MIN_PEAK = 100` kapısı sayesinde 1 m beyaz fren alanındaki gölge/kıvrım gradyanları hayalet çizgiye dönüşüp freni engellemez.
 - **4 Aşamalı Motor-Korumalı Otonom Bitiş Frenlemesi (`activeSensorsCount == 0` × 6 ardışık kare = 4.5 ms, `FINISH_ARM_MIN_RUN_MS = 900 ms` sonrası):**
   1. **Aşama 0 — Arka Geçiş Gecikmesi (`FINISH_CLEAR_DELAY_MS = 15 ms`):** Türbin anında **215 PWM maksimum vakuma** çıkarılırken robotun **24.5 cm**'lik arka gövdesinin bitiş çizgisini temiz geçmesi için kısa düz geçiş.

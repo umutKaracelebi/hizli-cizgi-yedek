@@ -8,9 +8,9 @@
     1) Pipelined MUX switching + single conversion with ADC kept enabled:
        - ADC stays enabled (13 clocks = 13 us instead of 25 clocks).
        - MUX switches to channel i+1 immediately after ADCH read, settling
-         during channel i storage + brief settling pad (~6-7 us > 5*RC).
+         during channel i storage + conservative settling pad (~11-12 us > 5*RC).
        - Cycle-counter timeout guard avoids micros() interrupt-masking overhead.
-       - Cuts full 16-sensor scan from ~1150 us to ~310 us -> true 1333 Hz loop.
+       - Cuts full 16-sensor scan from ~1150 us to ~370 us -> true 1333 Hz loop.
     2) Glitch-rejected fast sweeping calibration:
        - 3-sample median per sensor (~0.9 ms) + 2-consecutive confirmation (~1.8 ms)
          rejects single-frame electrical/optical glitches while reliably capturing
@@ -44,7 +44,6 @@
 
 byte maxSensorValues[TOTAL_SENSORS];
 byte minSensorValues[TOTAL_SENSORS];
-byte sensorThreshold[TOTAL_SENSORS];
 uint16_t sensorInvSpanQ8[TOTAL_SENSORS];  // (255 * 256 + span/2) / span
 byte sensorNormValues[TOTAL_SENSORS];     // full 0..255 calibrated scale (pre-threshold)
 
@@ -103,9 +102,9 @@ void readRawSensors() {
     return;
   }
 
-  // Select channel 0 and let analog MUX settle before first conversion
+  // Select channel 0 and let analog MUX settle (extra +2 us matches loop store overhead of S1..S15)
   PORTC = (PORTC & ~MUX_SWITCH_MASK);
-  delayMicroseconds(MUX_SETTLE_US);
+  delayMicroseconds(MUX_SETTLE_US + 2);
 
   for (byte i = 0; i < TOTAL_SENSORS; i++) {
     const byte adcVal = readADC();
@@ -169,7 +168,6 @@ void resetCalibrationValues() {
   for (byte i = 0; i < TOTAL_SENSORS; i++) {
     maxSensorValues[i] = 0;
     minSensorValues[i] = ADC_MAX_VALUE;
-    sensorThreshold[i] = 0;
     sensorInvSpanQ8[i] = 0;
   }
   resetAmbientLightTracker();
@@ -179,12 +177,10 @@ void computeSensorCalibrationTables() {
   for (byte i = 0; i < TOTAL_SENSORS; i++) {
     const int contrast = (int)maxSensorValues[i] - (int)minSensorValues[i];
     if (contrast < CAL_MIN_CONTRAST) {
-      sensorThreshold[i] = maxSensorValues[i];
       sensorInvSpanQ8[i] = 0;
       continue;
     }
     const uint16_t span = (uint16_t)contrast;
-    sensorThreshold[i] = (byte)(minSensorValues[i] + ((span * (uint16_t)SENSORS_THRESHOLD_PCT) / 100U));
     // Q8 reciprocal multiplier: ((255 << 8) + span/2) / span
     // Safe range: span >= 40 -> invSpan <= 1632 -> 255 * 1632 = 416160 (uint32_t)
     sensorInvSpanQ8[i] = (uint16_t)((((uint32_t)ADC_MAX_VALUE << 8) + (span >> 1)) / span);
@@ -233,7 +229,7 @@ void calibrateSensors() {
   bool havePrev = false;
 
   bool ledState = true;
-  unsigned long lastBlinkMs = millis();
+  uint32_t lastBlinkMs = millis();
 
   // Sweep robot across line and background until SW1 or SW2 is pressed
   while (!readButton_1() && !readButton_2()) {
@@ -266,9 +262,9 @@ void calibrateSensors() {
     // Live LED feedback:
     //   Slow blink (200 ms) while sweeping; fast blink (70 ms) once all 16 sensors
     //   have achieved strong, balanced contrast.
-    const unsigned long blinkPeriod = calibrationAllReadyForLED() ? 70UL : 200UL;
-    const unsigned long now = millis();
-    if ((unsigned long)(now - lastBlinkMs) >= blinkPeriod) {
+    const uint32_t blinkPeriod = calibrationAllReadyForLED() ? 70UL : 200UL;
+    const uint32_t now = millis();
+    if ((uint32_t)(now - lastBlinkMs) >= blinkPeriod) {
       lastBlinkMs = now;
       ledState = !ledState;
       setLED_0(invertSensorReads ? ledState : false);
@@ -279,9 +275,7 @@ void calibrateSensors() {
 
   computeSensorCalibrationTables();
   setLEDS(0);
-  delay(250);
-
-  confirmAnimation(250, 2);
+  delay(150);
 }
 
 // Apply per-sensor calibrated normalization + dynamic ambient-light compensation

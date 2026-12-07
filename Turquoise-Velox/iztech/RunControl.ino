@@ -30,21 +30,24 @@ enum SprintPhase : byte {
 bool isRunning = false;
 SprintPhase sprintPhase = PHASE_SPRINT;
 
-// Timing
-unsigned long previousLooptime_us = 0;
-unsigned long startTime = 0;
-unsigned long elapsedTime = 0;
-unsigned long lastControlSampleUs = 0;
-unsigned long controlDeltaUs = DERIVATIVE_REFERENCE_US;
-unsigned long phaseStartTime = 0;
-unsigned long stopHighSince = 0;
+// Timing (explicit 32-bit unsigned for identical wrap-around on AVR & 64-bit tests)
+uint32_t previousLooptime_us = 0;
+uint32_t startTime = 0;
+uint32_t elapsedTime = 0;
+uint32_t lastControlSampleUs = 0;
+uint32_t controlDeltaUs = DERIVATIVE_REFERENCE_US;
+uint32_t phaseStartTime = 0;
+uint32_t stopHighSince = 0;
 bool stopHighPending = false;
 
 // Sprint tracking & finish detection state
 int previousError = 0;
 int filteredDeltaError = 0;
+uint16_t lastLinePos = LINE_CENTER_POSITION;
 bool hasSeenLine = false;
 bool resetDerivativeNext = true;
+bool wideBarHold = false;
+byte wideBarEdgeFrames = 0;
 byte allWhiteConfirmCount = 0;
 int brakeReversePeakPWM = 0;
 
@@ -89,8 +92,11 @@ void runInit() {
   sprintPhase = PHASE_SPRINT;
   previousError = 0;
   filteredDeltaError = 0;
+  lastLinePos = LINE_CENTER_POSITION;
   hasSeenLine = false;
   resetDerivativeNext = true;
+  wideBarHold = false;
+  wideBarEdgeFrames = 0;
   allWhiteConfirmCount = 0;
   brakeReversePeakPWM = 0;
 
@@ -159,9 +165,11 @@ void requestStop(bool immediate) {
 }
 
 void enterAutonomousFinishBrake() {
-  // Compute speed-scaled reverse braking magnitude so low-speed tests don't jump backward
-  // while 180..210 PWM 3S sprints get maximum stopping bite.
-  int32_t scaled = ((int32_t)BRAKE_REVERSE_PWM * (int32_t)velocityPWM) / (int32_t)BRAKE_REF_VELOCITY_PWM;
+  // Compute actual-speed-scaled reverse braking magnitude so low-speed or mid-ramp
+  // short bench tests don't jump backward while 180..210 PWM 3S sprints get full bite.
+  int currentBase = velocityPWM - velPWMDecrement;
+  if (currentBase < 0) currentBase = 0;
+  int32_t scaled = ((int32_t)BRAKE_REVERSE_PWM * (int32_t)currentBase) / (int32_t)BRAKE_REF_VELOCITY_PWM;
   if (scaled < 40L) scaled = 40L;
   if (scaled > -CONTROL_MAX_PWM_BACKWARD) scaled = -CONTROL_MAX_PWM_BACKWARD;
   brakeReversePeakPWM = (int)scaled;
@@ -188,7 +196,7 @@ void enterAutonomousFinishBrake() {
 }
 
 void updateFinishBrakeSequence() {
-  const unsigned long phaseDt = currentTime - phaseStartTime;
+  const uint32_t phaseDt = currentTime - phaseStartTime;
 
   if (sprintPhase == PHASE_FINISH_CLEAR) {
     // Stage 0: Brief straight coast so the 24.5 cm rear bumper completely clears the finish line
@@ -213,7 +221,7 @@ void updateFinishBrakeSequence() {
     // Stage 1: Electromagnetic short-brake buffer (INH=1, 0 PWM) + 215 PWM max vacuum!
     // Bleeds off peak speed & back-EMF cleanly before reverse torque arrives (protects
     // 7.4V Coreless 1023 brushes, pinions, and 3S power rail from plug-braking spikes).
-    const unsigned long preDt = currentTime - phaseStartTime;
+    const uint32_t preDt = currentTime - phaseStartTime;
     if (preDt >= BRAKE_PRE_SHORT_MS) {
       phaseStartTime = currentTime;
       sprintPhase = (BRAKE_REVERSE_TIME_MS > 0UL) ? PHASE_FINISH_REV : PHASE_FINISH_HOLD;
@@ -230,7 +238,7 @@ void updateFinishBrakeSequence() {
   if (sprintPhase == PHASE_FINISH_REV) {
     // Stage 2: Soft ramp-in (0 -> -peak) then tapered reverse pulse (-peak -> 0) + max vacuum!
     // Equal L & R PWM keeps the robot arrow-straight inside its lane without harsh wheel lockup.
-    const unsigned long revDt = currentTime - phaseStartTime;
+    const uint32_t revDt = currentTime - phaseStartTime;
     if (revDt >= BRAKE_REVERSE_TIME_MS) {
       phaseStartTime = currentTime;
       sprintPhase = PHASE_FINISH_HOLD;
@@ -239,11 +247,11 @@ void updateFinishBrakeSequence() {
       if (BRAKE_REVERSE_RAMP_IN_MS > 0UL && revDt < BRAKE_REVERSE_RAMP_IN_MS) {
         revMag = (int)(((uint32_t)brakeReversePeakPWM * (revDt + 1UL)) / BRAKE_REVERSE_RAMP_IN_MS);
       } else {
-        const unsigned long taperSpan =
+        const uint32_t taperSpan =
             (BRAKE_REVERSE_TIME_MS > BRAKE_REVERSE_RAMP_IN_MS)
                 ? (BRAKE_REVERSE_TIME_MS - BRAKE_REVERSE_RAMP_IN_MS)
                 : BRAKE_REVERSE_TIME_MS;
-        const unsigned long remain = BRAKE_REVERSE_TIME_MS - revDt;
+        const uint32_t remain = BRAKE_REVERSE_TIME_MS - revDt;
         revMag = (int)(((uint32_t)brakeReversePeakPWM * remain) / taperSpan);
       }
       if (revMag > brakeReversePeakPWM) revMag = brakeReversePeakPWM;
@@ -259,7 +267,7 @@ void updateFinishBrakeSequence() {
   if (sprintPhase == PHASE_FINISH_HOLD) {
     // Stage 3: Electromagnetic coil short-brake (INH=1, L=0, R=0) + max vacuum clamp!
     // Kills final inertia completely with ZERO risk of rolling backward over the finish line.
-    const unsigned long holdDt = currentTime - phaseStartTime;
+    const uint32_t holdDt = currentTime - phaseStartTime;
     if (holdDt >= BRAKE_HOLD_TIME_MS) {
       // Stage 4: Robot is dead stopped inside 1m zone -> cut power & permanent lockout!
       requestStop(true);
@@ -275,12 +283,12 @@ void updateFinishBrakeSequence() {
 }
 
 void updateRemoteStopOutputs() {
-  const unsigned long dt = currentTime - phaseStartTime;
+  const uint32_t dt = currentTime - phaseStartTime;
   if (!isRunning || dt >= STOP_BRAKE_TIME_MS) {
     requestStop(true);
     return;
   }
-  const unsigned long remain = STOP_BRAKE_TIME_MS - dt;
+  const uint32_t remain = STOP_BRAKE_TIME_MS - dt;
   outputPWML = (int)(((uint32_t)stopInitialPWML * remain) / STOP_BRAKE_TIME_MS);
   outputPWMR = (int)(((uint32_t)stopInitialPWMR * remain) / STOP_BRAKE_TIME_MS);
   outputPWMImp = IMPELLER_BRAKE_PWM;
@@ -312,13 +320,13 @@ void updatePeriod() {
   // ==================== PHASE_SPRINT (8m Straight Drag) ====================
   updateVelocityLaunchRamp();
 
-  const unsigned int position = getLinePosition();
+  readCalibratedSensors();
   if (sensorReadFault) {
     requestStop(true);
     return;
   }
 
-  const unsigned long sampleUs = micros();
+  const uint32_t sampleUs = micros();
   controlDeltaUs = sampleUs - lastControlSampleUs;
   lastControlSampleUs = sampleUs;
   if (controlDeltaUs == 0) controlDeltaUs = CONTROL_LOOP_PERIOD_US;
@@ -333,8 +341,15 @@ void updatePeriod() {
   if (impCmd < 0) impCmd = 0;
   outputPWMImp = impCmd;
 
-  // 1) ALL 16 SENSORS WHITE -> Finish zone detection!
+  // 1) ALL 16 SENSORS WHITE -> Finish zone detection (or startup no-line failsafe!)
   if (activeSensorsCount == 0) {
+    wideBarHold = false;
+    wideBarEdgeFrames = 0;
+    if (!hasSeenLine && elapsedTime >= NO_LINE_START_FAILSAFE_MS) {
+      // Placed off-line at launch and never saw black within 500 ms -> abort safely!
+      requestStop(true);
+      return;
+    }
     if (hasSeenLine && elapsedTime >= FINISH_ARM_MIN_RUN_MS) {
       if (allWhiteConfirmCount < 255) allWhiteConfirmCount++;
       if (allWhiteConfirmCount >= FINISH_WHITE_CONFIRM_FRAMES) {
@@ -343,7 +358,7 @@ void updatePeriod() {
         return;
       }
     }
-    // Hold dead straight during the 3 ms confirmation window (or if launched slightly off-line)
+    // Hold dead straight during the 4.5 ms confirmation window (or if launched slightly off-line)
     outputPWML = base;
     outputPWMR = base;
     previousError = 0;
@@ -357,9 +372,117 @@ void updatePeriod() {
   allWhiteConfirmCount = 0;
   hasSeenLine = true;
 
-  // 2) PERPENDICULAR START / FINISH BAR (wide black bar >= 8 sensors):
-  //    Drive arrow-straight across the horizontal bar with zero steering twitch!
-  if (activeSensorsCount >= WIDE_BAR_MIN_SENSORS) {
+  // 2) PERPENDICULAR START / FINISH BAR EXIT LOCK:
+  //    Entering a perpendicular bar is naturally self-aligning, while exiting at an angle
+  //    leaves one trailing wing on the bar and causes a violent sideways kick. Once a wide bar
+  //    (>= WIDE_BAR_MIN_SENSORS) is entered, hold dead straight until either the 1m all-white
+  //    brake zone (Finish Bar) or a clean narrow inner outgoing line S2..S13 (Start Bar) clears!
+  const bool isWideBar = (activeSensorsCount >= WIDE_BAR_MIN_SENSORS);
+
+  // Extract contiguous clusters only when needed for wideBarHold exit, otherwise compute full centroid.
+  uint16_t trackedPos = LINE_CENTER_POSITION;
+
+  if (isWideBar) {
+    wideBarHold = true;
+    wideBarEdgeFrames = 0;
+  } else if (wideBarHold) {
+    // Scan contiguous clusters (separated by >= 2 white sensors) to detect clean inner Start Bar exit
+    // while keeping trailing Finish Bar wings (e.g. S0..S6 / S13..S15) locked dead straight.
+    byte cCount = 0;
+    byte cStart[3];
+    byte cEnd[3];
+    byte cActive[3];
+    uint16_t cPos[3];
+    bool inCluster = false;
+    byte whiteGap = 0;
+    byte curStart = 0;
+    byte curEnd = 0;
+    byte curActive = 0;
+    uint32_t curWtd = 0;
+    uint16_t curSum = 0;
+
+    for (byte i = 0; i < TOTAL_SENSORS; i++) {
+      const byte v = sensorValues[i];
+      if (v > 0) {
+        if (!inCluster) {
+          inCluster = true;
+          curStart = i;
+          curEnd = i;
+          curActive = 1;
+          curWtd = (uint32_t)v * (uint32_t)i * 1000UL;
+          curSum = v;
+        } else {
+          curEnd = i;
+          curActive++;
+          curWtd += (uint32_t)v * (uint32_t)i * 1000UL;
+          curSum += v;
+        }
+        whiteGap = 0;
+      } else if (inCluster) {
+        whiteGap++;
+        if (whiteGap >= 2) {
+          if (cCount < 3) {
+            cStart[cCount] = curStart;
+            cEnd[cCount] = curEnd;
+            cActive[cCount] = curActive;
+            cPos[cCount] = curSum ? (uint16_t)(curWtd / curSum) : LINE_CENTER_POSITION;
+            cCount++;
+          }
+          inCluster = false;
+        }
+      }
+    }
+    if (inCluster && cCount < 3) {
+      cStart[cCount] = curStart;
+      cEnd[cCount] = curEnd;
+      cActive[cCount] = curActive;
+      cPos[cCount] = curSum ? (uint16_t)(curWtd / curSum) : LINE_CENTER_POSITION;
+      cCount++;
+    }
+
+    int8_t innerBest = -1;
+    uint16_t innerBestDist = 65535U;
+    for (byte k = 0; k < cCount; k++) {
+      const byte cSpan = (byte)(cEnd[k] - cStart[k] + 1);
+      if (cActive[k] <= 6 && cSpan <= 6 && cStart[k] >= 2 && cEnd[k] <= 13) {
+        const uint16_t d = (cPos[k] > lastLinePos) ? (uint16_t)(cPos[k] - lastLinePos)
+                                                   : (uint16_t)(lastLinePos - cPos[k]);
+        if (d < innerBestDist) {
+          innerBestDist = d;
+          innerBest = (int8_t)k;
+        }
+      }
+    }
+
+    if (innerBest >= 0) {
+      wideBarHold = false;
+      wideBarEdgeFrames = 0;
+      trackedPos = cPos[(byte)innerBest];
+      resetDerivativeNext = true;
+    } else if (cCount == 1 && cActive[0] <= 5 && (byte)(cEnd[0] - cStart[0] + 1) <= 5) {
+      if (++wideBarEdgeFrames >= 16) {
+        wideBarHold = false;
+        wideBarEdgeFrames = 0;
+        trackedPos = cPos[0];
+        resetDerivativeNext = true;
+      }
+    } else {
+      wideBarEdgeFrames = 0;
+    }
+  } else {
+    uint32_t wtd = 0;
+    uint16_t sum = 0;
+    for (byte i = 0; i < TOTAL_SENSORS; i++) {
+      const byte v = sensorValues[i];
+      if (v > 0) {
+        wtd += (uint32_t)v * (uint32_t)i * 1000UL;
+        sum += v;
+      }
+    }
+    trackedPos = sum ? (uint16_t)(wtd / sum) : LINE_CENTER_POSITION;
+  }
+
+  if (wideBarHold) {
     outputPWML = base;
     outputPWMR = base;
     previousError = 0;
@@ -369,8 +492,10 @@ void updatePeriod() {
     return;
   }
 
+  lastLinePos = trackedPos;
+
   // 3) LASER-STRAIGHT HIGH-SPEED INTEGER PD TRACKING (continuous error -> zero deadband D-jitter)
-  const int error = (int)position - (int)LINE_CENTER_POSITION;
+  const int error = (int)trackedPos - (int)LINE_CENTER_POSITION;
 
   int rawDelta = 0;
   if (resetDerivativeNext) {
@@ -383,9 +508,9 @@ void updatePeriod() {
   }
   previousError = error;
 
-  const unsigned long dtUs = (controlDeltaUs < CONTROL_LOOP_PERIOD_US)
-                                 ? CONTROL_LOOP_PERIOD_US
-                                 : controlDeltaUs;
+  const uint32_t dtUs = (controlDeltaUs < CONTROL_LOOP_PERIOD_US)
+                            ? CONTROL_LOOP_PERIOD_US
+                            : controlDeltaUs;
   const int32_t normalizedDelta =
       (dtUs == DERIVATIVE_REFERENCE_US)
           ? (int32_t)filteredDeltaError
@@ -418,7 +543,7 @@ void serviceRunControl() {
         stopHighPending = true;
         stopHighSince = currentTime;
       }
-      if ((unsigned long)(currentTime - stopHighSince) >= STOP_SIGNAL_CONFIRM_MS) {
+      if ((uint32_t)(currentTime - stopHighSince) >= STOP_SIGNAL_CONFIRM_MS) {
         requestStop(sprintPhase != PHASE_SPRINT);
       }
     } else {
@@ -428,8 +553,8 @@ void serviceRunControl() {
 
   if (!isRunning) return;
 
-  const unsigned long nowUs = micros();
-  const unsigned long dt = nowUs - previousLooptime_us;
+  const uint32_t nowUs = micros();
+  const uint32_t dt = nowUs - previousLooptime_us;
   if (dt < CONTROL_LOOP_PERIOD_US) return;
 
   if (dt >= CONTROL_STALL_STOP_US) {
@@ -448,18 +573,19 @@ void serviceRunControl() {
 void run() {
   // 1) WAIT_IDLE: require stable 5V HIGH before arming (blocks stuck-LOW power-on)
   setLEDS(0);
-  unsigned long highCount = 0;
+  uint32_t highCount = 0;
   while (highCount < START_IDLE_CONFIRM_MS) {
     if (readStartIdle()) highCount++;
     else highCount = 0;
     delay(1);
   }
 
-  // 2) ARMED: LED0 slow blink, SW1 (-10) / SW2 (+10) speed selection, await LOW START
-  unsigned long lowSince = 0;
+  // 2) ARMED: LED0 slow blink (ON immediately for clear visual cue), SW1/SW2 speed, await LOW START
+  uint32_t lowSince = 0;
   bool lowPending = false;
-  bool armedBlink = false;
-  unsigned long lastBlink = millis();
+  bool armedBlink = true;
+  setLED_0(true);
+  uint32_t lastBlink = millis();
 
   while (true) {
     if (startSignalLow()) {
@@ -467,12 +593,12 @@ void run() {
         lowPending = true;
         lowSince = millis();
       }
-      if ((unsigned long)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
+      if ((uint32_t)(millis() - lowSince) >= START_SIGNAL_CONFIRM_MS) break;
     } else {
       lowPending = false;
     }
 
-    if ((unsigned long)(millis() - lastBlink) >= 500UL) {
+    if ((uint32_t)(millis() - lastBlink) >= 500UL) {
       lastBlink = millis();
       armedBlink = !armedBlink;
       setLED_0(armedBlink);

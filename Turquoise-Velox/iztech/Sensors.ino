@@ -27,7 +27,6 @@
 
 byte maxSensorValues[TOTAL_SENSORS];
 byte minSensorValues[TOTAL_SENSORS];
-byte sensorThreshold[TOTAL_SENSORS];
 uint16_t sensorInvSpanQ8[TOTAL_SENSORS];
 byte sensorNormValues[TOTAL_SENSORS];
 
@@ -79,8 +78,9 @@ void readRawSensors() {
     return;
   }
 
+  // Extra +2 us on S0 matches loop store settling overhead of S1..S15
   PORTC = (PORTC & ~MUX_SWITCH_MASK);
-  delayMicroseconds(MUX_SETTLE_US);
+  delayMicroseconds(MUX_SETTLE_US + 2);
 
   for (byte i = 0; i < TOTAL_SENSORS; i++) {
     const byte adcVal = readADC();
@@ -142,7 +142,6 @@ void resetCalibrationValues() {
   for (byte i = 0; i < TOTAL_SENSORS; i++) {
     maxSensorValues[i] = 0;
     minSensorValues[i] = ADC_MAX_VALUE;
-    sensorThreshold[i] = 0;
     sensorInvSpanQ8[i] = 0;
   }
   resetAmbientLightTracker();
@@ -152,12 +151,10 @@ void computeSensorCalibrationTables() {
   for (byte i = 0; i < TOTAL_SENSORS; i++) {
     const int contrast = (int)maxSensorValues[i] - (int)minSensorValues[i];
     if (contrast < CAL_MIN_CONTRAST) {
-      sensorThreshold[i] = maxSensorValues[i];
       sensorInvSpanQ8[i] = 0;
       continue;
     }
     const uint16_t span = (uint16_t)contrast;
-    sensorThreshold[i] = (byte)(minSensorValues[i] + ((span * (uint16_t)SENSORS_THRESHOLD_PCT) / 100U));
     sensorInvSpanQ8[i] = (uint16_t)((((uint32_t)ADC_MAX_VALUE << 8) + (span >> 1)) / span);
   }
   resetAmbientLightTracker();
@@ -203,7 +200,7 @@ void calibrateSensors() {
   bool havePrev = false;
 
   bool ledState = true;
-  unsigned long lastBlinkMs = millis();
+  uint32_t lastBlinkMs = millis();
 
   while (!readButton_1() && !readButton_2()) {
     readRawSensors();
@@ -230,9 +227,9 @@ void calibrateSensors() {
     }
     havePrev = true;
 
-    const unsigned long blinkPeriod = calibrationAllReadyForLED() ? 70UL : 200UL;
-    const unsigned long now = millis();
-    if ((unsigned long)(now - lastBlinkMs) >= blinkPeriod) {
+    const uint32_t blinkPeriod = calibrationAllReadyForLED() ? 70UL : 200UL;
+    const uint32_t now = millis();
+    if ((uint32_t)(now - lastBlinkMs) >= blinkPeriod) {
       lastBlinkMs = now;
       ledState = !ledState;
       setLED_0(invertSensorReads ? ledState : false);
@@ -243,9 +240,7 @@ void calibrateSensors() {
 
   computeSensorCalibrationTables();
   setLEDS(0);
-  delay(250);
-
-  confirmAnimation(250, 2);
+  delay(150);
 }
 
 void processCalibratedSensors() {

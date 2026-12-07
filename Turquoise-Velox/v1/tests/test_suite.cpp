@@ -460,8 +460,133 @@ static void testGeometryAndLogReplay() {
     for (int k = 0; k < 5; k++) stepControlLoop();
     CHECK(trackState.exitDir == DIR_LEFT, "Left offset sets exitDir=DIR_LEFT before Robotex thin-line test");
     setPatternADC(".......#........");  // 1-sensor 15mm center line
-    for (int k = 0; k < CENTER_CLEAR_FRAMES; k++) stepControlLoop();
+    for (int k = 0; k < CURVE_CLEAR_FRAMES; k++) stepControlLoop();
     CHECK(trackState.exitDir == DIR_CENTER, "Robotex 15mm 1-sensor center line clears exitDir back to DIR_CENTER");
+  }
+
+  // L5d: FIELD BUG REGRESSION — White dashed line U-turn causes (all 6 real-world scenarios!)
+  {
+    // D1: Smooth curve -> 5-sensor wide real 20mm center line [.....#####......] -> white gap -> MUST go straight!
+    setupNominalCalibration(true);
+    velocityPWM = 120;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC(".###............");
+    for (int k = 0; k < 5; k++) stepControlLoop();
+    CHECK(trackState.exitDir == DIR_LEFT && !trackState.exitFromCorner, "Smooth left curve sets non-corner DIR_LEFT");
+    setPatternADC(".....#####......");  // 5-sensor wide real 20mm line (previously NEVER cleared exitDir!)
+    for (int k = 0; k < CURVE_CLEAR_FRAMES; k++) stepControlLoop();
+    CHECK(trackState.exitDir == DIR_CENTER, "5-sensor wide real 20mm line clears curve exitDir back to DIR_CENTER");
+    setPatternADC("................");
+    for (int k = 0; k < 30; k++) stepControlLoop();
+    CHECK(trackState.mode == MODE_DASH_STRAIGHT && outputPWML == 120 && outputPWMR == 120,
+          "D1: White dashed gap after 5-sensor wide line drives DEAD STRAIGHT (no U-turn!)");
+
+    // D2: Curve exit settling slightly off-center at S4..S7 (pos=5500, 16mm off center!) -> white gap -> straight!
+    setupNominalCalibration(true);
+    velocityPWM = 120;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC(".###............");
+    for (int k = 0; k < 5; k++) stepControlLoop();
+    setPatternADC("....####........");  // S4..S7 (previously latched DIR_LEFT because startIdx=4 < 5!)
+    for (int k = 0; k < CURVE_CLEAR_FRAMES; k++) stepControlLoop();
+    CHECK(trackState.exitDir == DIR_CENTER, "D2: Settling off-center S4..S7 (16mm) clears curve exitDir");
+    setPatternADC("................");
+    for (int k = 0; k < 30; k++) stepControlLoop();
+    CHECK(trackState.mode == MODE_DASH_STRAIGHT && outputPWML == 120 && outputPWMR == 120,
+          "D2: White dashed gap from S4..S7 drives DEAD STRAIGHT (no U-turn!)");
+
+    // D3: Normal PD wobble (+-1400 around center) after curve -> white gap -> straight!
+    setupNominalCalibration(true);
+    velocityPWM = 120;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC("............###.");
+    for (int k = 0; k < 5; k++) stepControlLoop();
+    for (int k = 0; k < CURVE_CLEAR_FRAMES; k++) {
+      setPatternADC((k % 2 == 0) ? ".....###........" : "........###.....");  // pos=6000 <-> 9000 (+-1500!)
+      stepControlLoop();
+    }
+    CHECK(trackState.exitDir == DIR_CENTER, "D3: Normal +-1500 PD wobble after curve clears exitDir cleanly");
+    setPatternADC("................");
+    for (int k = 0; k < 20; k++) stepControlLoop();
+    CHECK(trackState.mode == MODE_DASH_STRAIGHT, "D3: White gap after PD wobble stays MODE_DASH_STRAIGHT");
+
+    // D4: 1-frame asymmetric dying-edge pixel at S2 right on cut end of black dash -> MUST NOT pivot!
+    setupNominalCalibration(true);
+    velocityPWM = 120;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC("......####......");
+    for (int k = 0; k < 10; k++) stepControlLoop();
+    setPatternADC("..#.............");  // 1-frame dying edge pixel at S2
+    stepControlLoop();
+    CHECK(trackState.exitDir == DIR_CENTER, "D4: 1-frame dying-edge pixel at S2 does NOT latch DIR_LEFT");
+    setPatternADC("................");
+    for (int k = 0; k < 20; k++) stepControlLoop();
+    CHECK(trackState.mode == MODE_DASH_STRAIGHT && outputPWML == 120 && outputPWMR == 120,
+          "D4: White gap after 1-frame edge glitch drives DEAD STRAIGHT");
+
+    // D5: Stray 2-frame outer-edge speck (S0) during MODE_DASH_STRAIGHT rejected; 4-frame real edge accepted!
+    setPatternADC("#...............");
+    stepControlLoop();
+    stepControlLoop();
+    CHECK(trackState.mode == MODE_DASH_STRAIGHT, "D5: 2-frame outer-edge speck mid-dash rejected (needs 4 frames)");
+    setPatternADC("................");
+    stepControlLoop();
+    setPatternADC("##..............");
+    for (int k = 0; k < DASH_EDGE_REACQUIRE_FRAMES; k++) stepControlLoop();
+    CHECK(trackState.mode == MODE_FOLLOW, "D5: Persistent 4-frame drifted continuation line at edge accepted");
+  }
+
+  // L5e: Off-center 90-deg L-corners (S0..S11 and S4..S15) MUST NOT be misclassified as PAT_INTERSECTION!
+  {
+    setupNominalCalibration(true);
+    velocityPWM = 180;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC(".........###....");  // approaching 90-deg LEFT corner slightly right of center (S9..S11)
+    for (int k = 0; k < 6; k++) stepControlLoop();
+    setPatternADC("############....");  // S0..S11 (12 active, S12..S15 ALL WHITE!)
+    stepControlLoop();
+    CHECK(trackState.mode == MODE_FOLLOW && trackState.exitDir == DIR_LEFT && trackState.exitFromCorner,
+          "Off-center 90-deg LEFT corner [############....] is PAT_CORNER_LEFT (NOT intersection!)");
+    setPatternADC("................");
+    stepControlLoop();
+    CHECK(trackState.mode == MODE_TURN_LEFT && outputPWMR > 0 && outputPWML < 0,
+          "Overshooting off-center 90-deg LEFT corner immediately pivots LEFT (never drives straight off!)");
+
+    // Symmetric off-center 90-deg RIGHT corner [....############] (S4..S15, S0..S3 ALL WHITE!)
+    setupNominalCalibration(true);
+    velocityPWM = 180;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC("....###.........");
+    for (int k = 0; k < 6; k++) stepControlLoop();
+    setPatternADC("....############");
+    stepControlLoop();
+    CHECK(trackState.mode == MODE_FOLLOW && trackState.exitDir == DIR_RIGHT && trackState.exitFromCorner,
+          "Off-center 90-deg RIGHT corner [....############] is PAT_CORNER_RIGHT (NOT intersection!)");
+
+    // Wide 5-sensor normal line at S2..S6 stays PAT_LINE (NOT false PAT_CORNER_LEFT!)
+    setPatternADC("..#####.........");
+    readCalibratedSensors();
+    SensorFrame wf = extractSensorFrame(sensorValues);
+    CHECK(wf.pattern == PAT_LINE, "5-sensor wide normal line at S2..S6 stays PAT_LINE (not false 90-deg corner)");
+
+    // Wide 6-sensor outgoing line after + intersection cleanly exits MODE_INTERSECTION in 2 frames!
+    setupNominalCalibration(true);
+    velocityPWM = 180;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC("################");
+    stepControlLoop();
+    CHECK(trackState.mode == MODE_INTERSECTION, "Entered MODE_INTERSECTION on crossing");
+    setPatternADC(".....######.....");  // 6-sensor slightly wide outgoing line
+    stepControlLoop();
+    stepControlLoop();
+    CHECK(trackState.mode == MODE_FOLLOW, "6-sensor wide outgoing line cleanly exits MODE_INTERSECTION in 2 frames");
   }
 
   // L6: Differential-preserving motor saturation verification
@@ -490,10 +615,12 @@ static void testMebstartAndSafety() {
 
   static int speedAfterArm = 0;
   static int impDuringVac = 0;
+  static bool drvEnabledDuringVac = false;
+  static bool sawArmedLedImmediate = false;
   static bool sawCancelDisabled = false;
   static bool sawRunActive = false;
   static bool lockoutVerified = false;
-  speedAfterArm = 0; impDuringVac = 0;
+  speedAfterArm = 0; impDuringVac = 0; drvEnabledDuringVac = false; sawArmedLedImmediate = false;
   sawCancelDisabled = false; sawRunActive = false; lockoutVerified = false;
 
   TestBoard::setMebstartActive(true);  // start stuck LOW at t=0!
@@ -509,9 +636,10 @@ static void testMebstartAndSafety() {
       TestBoard::setMebstartActive(true);
       return;
     }
-    // 100..200ms: go HIGH (5V idle) -> enters ARMED at ~150ms
+    // 100..200ms: go HIGH (5V idle) -> enters ARMED at ~150ms (LED0 lights immediately!)
     if (ms < 200) {
       TestBoard::setMebstartActive(false);
+      if (ms >= 160 && (PORTD & (1 << PORTD2)) != 0) sawArmedLedImmediate = true;
       return;
     }
     // 200..230ms: press SW2 once -> velocityPWM 100 -> 110
@@ -542,10 +670,13 @@ static void testMebstartAndSafety() {
       speedAfterArm = velocityPWM;
       return;
     }
-    // 600..900ms: real START #1 -> enters PREVACUUM at ~660ms
+    // 600..900ms: real START #1 -> enters PREVACUUM at ~660ms (INH MUST stay 0 during prevacuum!)
     if (ms < 900) {
       TestBoard::setMebstartActive(true);
-      if (ms > 800 && OCR2A > 0) impDuringVac = (int)OCR2A;
+      if (ms > 700 && OCR2A > 0) {
+        impDuringVac = (int)OCR2A;
+        if (TestBoard::motorDriverEnabled) drvEnabledDuringVac = true;
+      }
       return;
     }
     // 900..1150ms: STOP during PREVACUUM -> MUST cancel and return to WAIT_IDLE/ARMED!
@@ -588,11 +719,49 @@ static void testMebstartAndSafety() {
   TestBoard::clockPollHook = 0;
 
   CHECK(speedAfterArm == 120, "ARMED SW2 incremented speed cleanly to 120 and ignored 40ms glitch");
-  CHECK(impDuringVac > 0, "PREVACUUM ramped suction impeller smoothly");
+  CHECK(sawArmedLedImmediate, "ARMED immediately lights LED0 on entry for clear operator feedback");
+  CHECK(impDuringVac > 0 && !drvEnabledDuringVac,
+        "PREVACUUM ramped suction impeller smoothly while keeping wheel drivers asleep (INH=0)");
   CHECK(sawCancelDisabled, "STOP during PREVACUUM cancelled cleanly (INH=0, impeller=0) and returned to ARMED");
   CHECK(sawRunActive, "Second START completed PREVACUUM and entered RUN with full impeller");
   CHECK(lockoutVerified && !isRunning && !TestBoard::motorDriverEnabled && OCR2A == 0,
         "Kumanda 2nd press stopped robot and PERMANENT LOCKOUT ignored 3rd press");
+
+  // Defense-in-depth: disableMotorDrivers() must also zero OCR2A directly!
+  {
+    setupNominalCalibration(true);
+    setPWM_Impeller(200);
+    CHECK(OCR2A == 200, "Impeller OCR2A set to 200 before disableMotorDrivers() check");
+    disableMotorDrivers();
+    CHECK(OCR2A == 0 && !TestBoard::motorDriverEnabled, "disableMotorDrivers() zeroes OCR2A and INH");
+  }
+
+  // Calibration LED flow: failed calibration must NOT play all-3-LED confirmAnimation!
+  {
+    TestBoard::reset();
+    UIInit();
+    sensorsInit();
+    motorsInit();
+    invertSensorReads = true;
+    static bool sawAllThreeOn = false;
+    sawAllThreeOn = false;
+    TestBoard::clockPollHook = []() {
+      const uint64_t ms = TestBoard::nowUs / 1000ULL;
+      setPatternADC("................", 12, 12);  // flat white -> calibration WILL FAIL!
+      if (ms >= 600) TestBoard::setSW2(true);
+      if (ms >= 620) {
+        const bool l0 = (PORTD & (1 << PORTD2)) != 0;
+        const bool l1 = (PORTB & (1 << PORTB0)) != 0;
+        const bool l2 = (PORTB & (1 << PORTB5)) != 0;
+        if (l0 && l1 && l2) sawAllThreeOn = true;
+      }
+    };
+    calibrateSensors();
+    TestBoard::clockPollHook = 0;
+    TestBoard::setSW2(false);
+    CHECK(!calibrationValid() && !sawAllThreeOn,
+          "Failed calibration does NOT flash misleading all-LED confirmAnimation");
+  }
 
   // Emergency STOP during reverse/pivot -> immediate cutoff (no forward lurch!)
   setupNominalCalibration(true);
@@ -618,7 +787,7 @@ static void testMebstartAndSafety() {
         dashFailsafeSteps < 750,
         "MODE_DASH_STRAIGHT cuts off cleanly at DASH_FAILSAFE_MS (~500 ms, not 1200 ms runaway)");
 
-  // Failsafe test 2: Off-track single-direction pivot cuts power at PIVOT_FAILSAFE_MS (600 ms)!
+  // Failsafe test 2: Off-track single-direction pivot cuts power at PIVOT_FAILSAFE_MS (500 ms)!
   setupNominalCalibration(true);
   velocityPWM = 150;
   runInit();
@@ -632,8 +801,8 @@ static void testMebstartAndSafety() {
     pivotFailsafeSteps++;
   }
   CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0 &&
-        pivotFailsafeSteps < 900,
-        "Off-track pivot cuts off cleanly at PIVOT_FAILSAFE_MS (~600 ms, prevents multi-rev backward relock)");
+        pivotFailsafeSteps < 750,
+        "Off-track pivot cuts off cleanly at PIVOT_FAILSAFE_MS (~500 ms, prevents multi-rev backward relock)");
 
   // Failsafe test 3: Dark off-track surface with 13 dark sensors (previously bypassed >=15!) cuts at INTERSECTION_FAILSAFE_MS (450 ms)!
   setupNominalCalibration(true);
@@ -659,6 +828,44 @@ static void testMebstartAndSafety() {
   }
   CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0,
         "All-black off-track surface triggers INTERSECTION_FAILSAFE_MS cutoff");
+
+  // Failsafe test 5: Periodic 1-frame dust/noise specks during MODE_DASH_STRAIGHT MUST NOT reset DASH_FAILSAFE_MS!
+  {
+    setupNominalCalibration(true);
+    velocityPWM = 150;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC("......####......");
+    for (int k = 0; k < 10; k++) stepControlLoop();
+    int noisyDashSteps = 0;
+    for (int k = 0; k < 1000 && isRunning; k++) {
+      if (k > 0 && (k % 200 == 0)) setPatternADC("#...............");  // 1-frame outer speck (rejected!)
+      else setPatternADC("................");
+      stepControlLoop();
+      noisyDashSteps++;
+    }
+    CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0 && noisyDashSteps < 750,
+          "Periodic 1-frame dust specks cannot defeat DASH_FAILSAFE_MS (~500 ms)");
+  }
+
+  // Failsafe test 6: Periodic 1-frame dust/noise specks during MODE_TURN_LEFT MUST NOT reset PIVOT_FAILSAFE_MS!
+  {
+    setupNominalCalibration(true);
+    velocityPWM = 150;
+    runInit();
+    warmUpLaunchRamp();
+    setPatternADC("##..............");
+    for (int k = 0; k < 5; k++) stepControlLoop();
+    int noisyPivotSteps = 0;
+    for (int k = 0; k < 1000 && isRunning; k++) {
+      if (k > 0 && (k % 200 == 0)) setPatternADC(".......#........");  // 1-frame speck (rejected!)
+      else setPatternADC("................");
+      stepControlLoop();
+      noisyPivotSteps++;
+    }
+    CHECK(!isRunning && !TestBoard::motorDriverEnabled && outputPWMImp == 0 && noisyPivotSteps < 750,
+          "Periodic 1-frame dust specks cannot defeat PIVOT_FAILSAFE_MS (~500 ms)");
+  }
 
   // ADC stuck fault -> immediate motor cutoff
   setupNominalCalibration(true);
@@ -931,6 +1138,59 @@ static void testPist1ClosedLoopPhysics() {
     CHECK(rShadow.reachedGoal, "Pist1 Curve->3x56mm Dashes at 210 PWM in DEEP SHADOW completed");
     SimResult rGlare = runClosedLoopTrackSim(track, 20, 0, 0.0, 400, 860, 210, 11, 95);
     CHECK(rGlare.reachedGoal, "Pist1 Curve->3x56mm Dashes at 210 PWM under HARSH GLARE completed");
+
+    // Field-realistic adversarial dashed-line test: VERY SHORT straight (70 mm) after 90-deg curve,
+    // WIDE 5-sensor optical footprint (28 mm apparent width), 6% motor skew, across 80/100/150/210 PWM!
+    std::vector<Seg> shortDashTrack;
+    shortDashTrack.push_back({0, 0, 200, 0});
+    addArc(shortDashTrack, 200, 140, 140, -M_PI / 2.0, 0.0, 24);
+    shortDashTrack.push_back({340, 140, 340, 210});  // ONLY 70 mm straight before 1st gap!
+    shortDashTrack.push_back({340, 266, 340, 346});  // 80 mm dash #2
+    shortDashTrack.push_back({340, 402, 340, 482});  // 80 mm dash #3
+    shortDashTrack.push_back({340, 538, 340, 760});
+    const int dashFieldSpeeds[] = {80, 100, 150, 210};
+    for (int di = 0; di < 4; di++) {
+      setupNominalCalibration(true);
+      velocityPWM = dashFieldSpeeds[di];
+      runInit();
+      double x = 20.0, y = 0.0, th = 0.0, vL = 0.0, vR = 0.0;
+      const double dt = (double)CONTROL_LOOP_PERIOD_US * 1e-6;
+      int pivotFrames = 0, dashFrames = 0;
+      bool reached = false;
+      for (int step = 0; step < (int)(4.5 / dt); step++) {
+        const double cx = x + 105.0 * cos(th), cy = y + 105.0 * sin(th);
+        const double rx = sin(th), ry = -cos(th);
+        for (int s = 0; s < TOTAL_SENSORS; s++) {
+          const double lat = ((double)s - 7.5) * 8.0;
+          // Wide real-world QRE1113 optical blur (halfWidth=14mm -> lights 4-5 sensors!)
+          double dmin = 1e9;
+          for (size_t k = 0; k < shortDashTrack.size(); k++) {
+            const double d = distPointToSeg(cx + lat * rx, cy + lat * ry, shortDashTrack[k]);
+            if (d < dmin) dmin = d;
+          }
+          const double edge = dmin - 14.0;
+          const double cov = (edge <= -4.0) ? 1.0 : (edge >= 4.0 ? 0.0 : 0.5 - edge / 8.0);
+          const uint8_t o = (uint8_t)(11.0 + cov * 200.0);
+          TestBoard::adcRaw[s] = (uint8_t)(255 - o);
+        }
+        TestBoard::nowUs += CONTROL_LOOP_PERIOD_US;
+        currentTime = millis(); elapsedTime = currentTime - startTime;
+        updatePeriod();
+        if (!isRunning) break;
+        if (trackState.mode == MODE_TURN_LEFT || trackState.mode == MODE_TURN_RIGHT) pivotFrames++;
+        if (trackState.mode == MODE_DASH_STRAIGHT) dashFrames++;
+        const double tVL = ((double)outputPWML / 250.0) * 2800.0 * 0.94;  // 6% motor skew!
+        const double tVR = ((double)outputPWMR / 250.0) * 2800.0;
+        const double alpha = dt / (0.022 + dt);
+        vL += (tVL - vL) * alpha; vR += (tVR - vR) * alpha;
+        x += 0.5 * (vL + vR) * cos(th) * dt;
+        y += 0.5 * (vL + vR) * sin(th) * dt;
+        th += ((vR - vL) / 115.0) * dt;
+        if (hypot(cx - 340.0, cy - 720.0) < 40.0) { reached = true; break; }
+      }
+      CHECK(reached && dashFrames > 0 && pivotFrames == 0,
+            "Field-realistic 70mm curve-exit + 5-sensor wide line + 6% skew passes 3x56mm dashes with ZERO pivot/U-turn!");
+    }
   }
 
   // Scenario B: Green-circled Problem Corner (60-deg diagonal -> short horizontal -> 90-deg RIGHT -> 90-deg LEFT!)
@@ -1214,6 +1474,63 @@ static void testAdversarialFullLapAndEdgeCases() {
     printf("  [Pist1 ADVERSARIAL PWM=210 (shadow+glare+flicker+6%% motor skew)] completed=%d wp=%d/%d time=%.2fs\n",
            rAdv.completed ? 1 : 0, rAdv.checkpointsHit, rAdv.totalCheckpoints, rAdv.lapSec);
     CHECK(rAdv.completed, "Full Pist 1 lap at 210 PWM under shadow+glare+100Hz flicker+motor skew completed!");
+  }
+
+  // Wide real-world QRE1113 footprint (4-5 sensors lit on every 20 mm line!) + 6% motor skew full Pist 1 lap!
+  {
+    const std::vector<Seg> track = buildFullPist1Track();
+    const std::vector<Pt> waypoints = {
+      {1800, 1100}, {1300, 1750}, {1800, 2430}, {940, 2450}, {200, 2500},
+      {200, 1860}, {200, 1200}, {920, 1260}, {600, 800}, {330, 230},
+      {1480, 800}, {1150, 400}, {1800, 500}
+    };
+    const int wideSpeeds[] = {100, 150, 210};
+    for (int wi = 0; wi < 3; wi++) {
+      setupNominalCalibration(true);
+      velocityPWM = wideSpeeds[wi];
+      runInit();
+      double x = 1808.0, y = 400.0, th = M_PI / 2.0 + (4.0 * M_PI / 180.0);
+      double vL = 0.0, vR = 0.0;
+      const double dt = (double)CONTROL_LOOP_PERIOD_US * 1e-6;
+      int wpIdx = 0;
+      bool done = false;
+      double lapSec = 0.0;
+      for (int step = 0; step < (int)(20.0 / dt); step++) {
+        const double cx = x + 105.0 * cos(th), cy = y + 105.0 * sin(th);
+        const double rx = sin(th), ry = -cos(th);
+        for (int s = 0; s < TOTAL_SENSORS; s++) {
+          const double lat = ((double)s - 7.5) * 8.0;
+          double dmin = 1e9;
+          for (size_t k = 0; k < track.size(); k++) {
+            const double d = distPointToSeg(cx + lat * rx, cy + lat * ry, track[k]);
+            if (d < dmin) dmin = d;
+          }
+          // Wide 4-5 sensor optical footprint (halfWidth=13.5mm)
+          const double edge = dmin - 13.5;
+          const double cov = (edge <= -4.0) ? 1.0 : (edge >= 4.0 ? 0.0 : 0.5 - edge / 8.0);
+          const uint8_t o = (uint8_t)(11.0 + cov * 200.0);
+          TestBoard::adcRaw[s] = (uint8_t)(255 - o);
+        }
+        TestBoard::nowUs += CONTROL_LOOP_PERIOD_US;
+        currentTime = millis(); elapsedTime = currentTime - startTime;
+        updatePeriod();
+        if (!isRunning) break;
+        const double tVL = ((double)outputPWML / 250.0) * 2800.0 * 0.94;
+        const double tVR = ((double)outputPWMR / 250.0) * 2800.0;
+        const double alpha = dt / (0.022 + dt);
+        vL += (tVL - vL) * alpha; vR += (tVR - vR) * alpha;
+        x += 0.5 * (vL + vR) * cos(th) * dt;
+        y += 0.5 * (vL + vR) * sin(th) * dt;
+        th += ((vR - vL) / 115.0) * dt;
+        if (hypot(cx - waypoints[wpIdx].x, cy - waypoints[wpIdx].y) < 85.0) {
+          wpIdx++;
+          if (wpIdx == (int)waypoints.size()) { done = true; lapSec = step * dt; break; }
+        }
+      }
+      printf("  [Pist1 WIDE 5-SENSOR + 6%% skew PWM=%3d] completed=%d wp=%d/%d time=%.2fs\n",
+             wideSpeeds[wi], done ? 1 : 0, wpIdx, (int)waypoints.size(), lapSec);
+      CHECK(done, "Full Pist 1 lap with wide 4-5 sensor real optical footprint + 6% skew completed cleanly!");
+    }
   }
 
   // White-line mode (SW1) full Pist 1 lap at 210 PWM!

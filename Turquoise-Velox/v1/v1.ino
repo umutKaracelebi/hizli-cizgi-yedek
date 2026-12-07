@@ -20,7 +20,7 @@
        PERMANENT LOCKOUT (reset required).
     2) Pure geometry & sensor-history track logic (ZERO time-based maneuvers):
        - White gap classification strictly from pre-loss black sensor geometry:
-         center-only (S5..S10) -> straight dashed-line bridge (zero swerve),
+         center corridor (S3..S12) -> straight dashed-line bridge (zero swerve),
          left-shifted / left corner -> immediate left turn recovery,
          right-shifted / right corner -> immediate right turn recovery.
        - Perpendicular crossings / loop intersections (both sides black) ->
@@ -84,7 +84,7 @@ const bool areMotorsEnabled = true;
 
 // Pure hardware safety failsafes (NEVER alter driving maneuvers; only cut power off-track)
 #define DASH_FAILSAFE_MS 500UL          // continuous all-white straight runaway cutoff (covers 60mm gaps even at 60 PWM)
-#define PIVOT_FAILSAFE_MS 600UL         // continuous single-direction off-track pivot cutoff (prevents multi-spin runaway)
+#define PIVOT_FAILSAFE_MS 500UL         // continuous single-direction off-track pivot cutoff (prevents multi-spin runaway)
 #define INTERSECTION_FAILSAFE_MS 450UL  // endless dark-floor / stuck-intersection cutoff (covers >=13 dark sensors)
 #define LOST_LINE_FAILSAFE_MS 1200UL    // overall upper safety ceiling
 
@@ -115,14 +115,19 @@ const bool areMotorsEnabled = true;
 //  ====================================================
 // All rules below are sample-count and sensor-geometry based (ZERO maneuver timers).
 
-#define DASH_CENTER_HALF_BAND 2200     // |pos - 7500| > 2200 (or outside S5..S10) latches turn side
-#define DASH_CENTER_MIN_IDX 5          // all active sensors must lie in [5..10] for center corridor
-#define DASH_CENTER_MAX_IDX 10
-#define CENTER_CLEAR_HALF_BAND 1200    // Schmitt hysteresis: return within +-1200 clears turn memory
-#define CENTER_CLEAR_FRAMES 20         // consecutive centered frames (~15 ms) protects slow acute V-tips
+#define DASH_CENTER_HALF_BAND 3400     // |pos - 7500| <= 3400 (~+-27 mm) stays straight over white gaps
+#define DASH_OUTER_MIN_IDX 3           // only outer sensors S0..S2 (left) or S13..S15 (right) latch edge exit
+#define DASH_OUTER_MAX_IDX 12
+#define EDGE_LATCH_CONFIRM_FRAMES 2    // consecutive outer-edge frames (~1.5 ms) rejects 1-frame dash-end noise
+#define CURVE_CLEAR_HALF_BAND 2600     // normal curve clears exitDir quickly once back within +-2600 (~+-21 mm)
+#define CURVE_CLEAR_FRAMES 6           // consecutive frames (~4.5 ms) clears normal curve memory before dashes
+#define CORNER_CLEAR_HALF_BAND 1200    // confirmed 90-deg / acute V-tip requires tight centering to clear
+#define CORNER_CLEAR_FRAMES 24         // consecutive narrow frames (~18 ms) protects slow acute V-tips
 #define SPLIT_BRANCH_MAX_DIST 4200     // max distance (~33.6 mm) for acute V-leg memory; ignores 40 mm Fibonacci markers
 
-#define REACQUIRE_CONFIRM_FRAMES 2     // consecutive consistent frames to exit gap/turn/cross
+#define REACQUIRE_CONFIRM_FRAMES 2     // consecutive consistent frames in center band to exit gap/turn/cross
+#define DASH_EDGE_REACQUIRE_FRAMES 4   // extra confirm frames (~3 ms) if dash sees extreme outer edge (|err|>4500)
+#define DASH_REACQUIRE_CENTER_BAND 4500
 #define REACQUIRE_CONSISTENCY_BAND 2200
 
 #define CORNER_CONFIRM_FRAMES 5        // consecutive unilateral-arm frames (~3.75 ms) to reject tilted + crossings
@@ -147,8 +152,8 @@ byte ADC6_value = 0;
 byte ADC7_value = 0;
 extern bool sensorReadFault;
 
-// Time
-unsigned long currentTime = 0;
+// Time (explicit 32-bit unsigned for identical rollover on AVR & 64-bit desktop tests)
+uint32_t currentTime = 0;
 
 void setup() {
   cli();  // disable global interrupts during peripheral init
@@ -193,7 +198,7 @@ void waitForValidCalibration() {
   while (readButton_1() || readButton_2()) delay(10);
 
   while (!calibrationValid() || sensorReadFault) {
-    const bool blink = ((millis() / 200UL) % 2UL) != 0;
+    const bool blink = ((uint32_t)(millis() / 200UL) % 2UL) != 0;
     setLED_0(blink);
     setLED_1(!blink);  // alternating LED0/LED1 clearly signals calibration retry needed
     setLED_2(0);
@@ -209,4 +214,6 @@ void waitForValidCalibration() {
   }
 
   setLEDS(0);
+  delay(150);
+  confirmAnimation(250, 2);
 }

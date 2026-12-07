@@ -131,8 +131,9 @@ const bool areMotorsEnabled = true;
 // Wide horizontal bar threshold (Start Line / Finish Line perpendicular bars -> drive straight)
 #define WIDE_BAR_MIN_SENSORS 8
 
-// Safety timeout strictly inside ATLAS manual p.27 8-second 3S motor thermal limit!
+// Safety timeouts strictly inside ATLAS manual p.27 8-second 3S motor thermal limit!
 #define MAX_RUN_SAFETY_MS 7000UL
+#define NO_LINE_START_FAILSAFE_MS 500UL  // abort quickly if placed off-line and never sees black at launch
 
 //  ====================================================
 //  S E N S O R   &   L I G H T I N G   P A R A M E T E R S
@@ -167,7 +168,7 @@ byte ADC6_value = 0;
 byte ADC7_value = 0;
 extern bool sensorReadFault;
 
-unsigned long currentTime = 0;
+uint32_t currentTime = 0;
 
 void setup() {
   cli();
@@ -210,7 +211,7 @@ void waitForValidCalibration() {
   while (readButton_1() || readButton_2()) delay(10);
 
   while (!calibrationValid() || sensorReadFault) {
-    const bool blink = ((millis() / 200UL) % 2UL) != 0;
+    const bool blink = ((uint32_t)(millis() / 200UL) % 2UL) != 0;
     setLED_0(blink);
     setLED_1(!blink);
     setLED_2(0);
@@ -226,4 +227,6 @@ void waitForValidCalibration() {
   }
 
   setLEDS(0);
+  delay(150);
+  confirmAnimation(250, 2);
 }

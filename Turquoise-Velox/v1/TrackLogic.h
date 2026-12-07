@@ -20,25 +20,40 @@
 #define LINE_CENTER_POSITION 7500
 #endif
 #ifndef DASH_CENTER_HALF_BAND
-#define DASH_CENTER_HALF_BAND 2200
+#define DASH_CENTER_HALF_BAND 3400
 #endif
-#ifndef DASH_CENTER_MIN_IDX
-#define DASH_CENTER_MIN_IDX 5
+#ifndef DASH_OUTER_MIN_IDX
+#define DASH_OUTER_MIN_IDX 3
 #endif
-#ifndef DASH_CENTER_MAX_IDX
-#define DASH_CENTER_MAX_IDX 10
+#ifndef DASH_OUTER_MAX_IDX
+#define DASH_OUTER_MAX_IDX 12
 #endif
-#ifndef CENTER_CLEAR_HALF_BAND
-#define CENTER_CLEAR_HALF_BAND 1200
+#ifndef EDGE_LATCH_CONFIRM_FRAMES
+#define EDGE_LATCH_CONFIRM_FRAMES 2
 #endif
-#ifndef CENTER_CLEAR_FRAMES
-#define CENTER_CLEAR_FRAMES 20
+#ifndef CURVE_CLEAR_HALF_BAND
+#define CURVE_CLEAR_HALF_BAND 2600
+#endif
+#ifndef CURVE_CLEAR_FRAMES
+#define CURVE_CLEAR_FRAMES 6
+#endif
+#ifndef CORNER_CLEAR_HALF_BAND
+#define CORNER_CLEAR_HALF_BAND 1200
+#endif
+#ifndef CORNER_CLEAR_FRAMES
+#define CORNER_CLEAR_FRAMES 24
 #endif
 #ifndef SPLIT_BRANCH_MAX_DIST
 #define SPLIT_BRANCH_MAX_DIST 4200
 #endif
 #ifndef REACQUIRE_CONFIRM_FRAMES
 #define REACQUIRE_CONFIRM_FRAMES 2
+#endif
+#ifndef DASH_EDGE_REACQUIRE_FRAMES
+#define DASH_EDGE_REACQUIRE_FRAMES 4
+#endif
+#ifndef DASH_REACQUIRE_CENTER_BAND
+#define DASH_REACQUIRE_CENTER_BAND 4500
 #endif
 #ifndef REACQUIRE_CONSISTENCY_BAND
 #define REACQUIRE_CONSISTENCY_BAND 2200
@@ -110,6 +125,9 @@ struct TrackDecision {
 struct TrackState {
   TrackMode mode;
   ExitDirection exitDir;
+  bool exitFromCorner;       // true when exitDir came from 90-deg corner arm or acute V-split
+  uint8_t edgeLatchCount;    // consecutive outer-edge frames (rejects 1-frame dash-end noise)
+  ExitDirection edgeLatchDir;
   uint8_t centerCleanStreak;
   uint8_t reacquireCount;
   uint16_t reacquirePos;
@@ -122,7 +140,10 @@ struct TrackState {
 static inline void trackStateReset(TrackState &s) {
   s.mode = MODE_FOLLOW;
   s.exitDir = DIR_CENTER;
-  s.centerCleanStreak = CENTER_CLEAR_FRAMES;
+  s.exitFromCorner = false;
+  s.edgeLatchCount = 0;
+  s.edgeLatchDir = DIR_CENTER;
+  s.centerCleanStreak = CORNER_CLEAR_FRAMES;
   s.reacquireCount = 0;
   s.reacquirePos = LINE_CENTER_POSITION;
   s.cornerConfirmCount = 0;
@@ -225,33 +246,40 @@ static inline SensorFrame extractSensorFrame(const uint8_t sensors[TOTAL_SENSORS
     f.fullPosition = totalSum ? (uint16_t)(totalWtd / totalSum) : LINE_CENTER_POSITION;
   }
 
-  // 1) Intersection (+ crossing / all-black / tilted crossing spanning both sides):
-  //    Mathematically disjoint from 90-deg L-corners because BOTH S0..S5 and S10..S15
-  //    have >= 2 active sensors (or >= 13 total active sensors).
+  // 1) Intersection (+ crossing / all-black / tilted crossing spanning both outer wings):
+  //    Requires >= 13 active sensors OR BOTH outer wings reached (S0..S3 AND S12..S15).
+  //    This guarantees an off-center 90-deg L-corner (e.g. S0..S11 or S4..S15, where one
+  //    outer wing is completely white) is NEVER misclassified as a + intersection!
   const bool isCrossing =
       (f.activeCount >= 13) ||
-      (f.leftSideCount >= 2 && f.rightSideCount >= 2 && f.activeCount >= 6 && f.span >= 9);
+      (f.firstIdx <= 3 && f.lastIdx >= 12 &&
+       f.leftSideCount >= 2 && f.rightSideCount >= 2 &&
+       f.activeCount >= 6);
   if (isCrossing) {
     f.pattern = PAT_INTERSECTION;
     return f;
   }
 
-  // 2) Unilateral 90-degree / sharp corner arm (single side extends cleanly to outer edge):
-  //    Left arm:  S0..S2 active, >=3 in S0..S5, <=1 in S10..S15 (and if 1, >=4 in S0..S5 & S0..S1)
-  //    Right arm: S13..S15 active, >=3 in S10..S15, <=1 in S0..S5 (and if 1, >=4 in S10..S15 & S14..S15)
+  // 2) Unilateral 90-degree / sharp corner arm (single side extends cleanly to outer edge
+  //    while the opposite outer wing S12..S15 or S0..S3 stays completely white):
+  //    Mathematically disjoint from both isCrossing and each other.
+  //    Requires >=6 active sensors (or >=5 reaching S0..S1 / S14..S15) so a wide 5-sensor
+  //    normal 20 mm line drifting at S2..S6 does not falsely trigger corner-carve hold.
   const bool isCornerLeft =
       (f.clusterCount == 1) &&
-      (f.activeCount >= 5) && (f.span >= 5) &&
+      (f.activeCount >= 6 || (f.activeCount >= 5 && f.firstIdx <= 1)) &&
+      (f.span >= 5) &&
       (f.firstIdx <= 2) &&
-      ((f.leftSideCount >= 3 && f.rightSideCount == 0) ||
-       (f.leftSideCount >= 4 && f.rightSideCount == 1 && f.firstIdx <= 1));
+      (f.lastIdx <= 11) &&
+      (f.leftSideCount >= 3);
 
   const bool isCornerRight =
       (f.clusterCount == 1) &&
-      (f.activeCount >= 5) && (f.span >= 5) &&
+      (f.activeCount >= 6 || (f.activeCount >= 5 && f.lastIdx >= 14)) &&
+      (f.span >= 5) &&
       (f.lastIdx >= 13) &&
-      ((f.rightSideCount >= 3 && f.leftSideCount == 0) ||
-       (f.rightSideCount >= 4 && f.leftSideCount == 1 && f.lastIdx >= 14));
+      (f.firstIdx >= 4) &&
+      (f.rightSideCount >= 3);
 
   if (isCornerLeft && !isCornerRight) {
     f.pattern = PAT_CORNER_LEFT;
@@ -295,40 +323,85 @@ static inline void updateExitMemory(TrackState &s, const SensorFrame &f,
                                     uint16_t trackedPos, uint8_t startIdx, uint8_t endIdx) {
   if (f.pattern == PAT_CORNER_LEFT) {
     s.exitDir = DIR_LEFT;
+    s.exitFromCorner = true;
+    s.edgeLatchCount = 0;
+    s.edgeLatchDir = DIR_CENTER;
     s.centerCleanStreak = 0;
     return;
   }
   if (f.pattern == PAT_CORNER_RIGHT) {
     s.exitDir = DIR_RIGHT;
+    s.exitFromCorner = true;
+    s.edgeLatchCount = 0;
+    s.edgeLatchDir = DIR_CENTER;
     s.centerCleanStreak = 0;
     return;
   }
 
+  // Outer-edge exit zone: centroid outside +-DASH_CENTER_HALF_BAND (~+-27 mm)
+  // OR line actively reaching outer sensors S0..S2 / S13..S15.
+  // A normal 20 mm line (3..6 sensors) slightly off-center in S3..S12 NEVER enters this zone!
   const bool inLeftZone =
       (trackedPos < (uint16_t)(LINE_CENTER_POSITION - DASH_CENTER_HALF_BAND)) ||
-      (startIdx < DASH_CENTER_MIN_IDX);
+      (startIdx < DASH_OUTER_MIN_IDX);
   const bool inRightZone =
       (trackedPos > (uint16_t)(LINE_CENTER_POSITION + DASH_CENTER_HALF_BAND)) ||
-      (endIdx > DASH_CENTER_MAX_IDX);
+      (endIdx > DASH_OUTER_MAX_IDX);
 
   if (inLeftZone && !inRightZone) {
-    s.exitDir = DIR_LEFT;
+    if (s.edgeLatchDir == DIR_LEFT) {
+      if (s.edgeLatchCount < 255) s.edgeLatchCount++;
+    } else {
+      s.edgeLatchDir = DIR_LEFT;
+      s.edgeLatchCount = 1;
+    }
+    // Require EDGE_LATCH_CONFIRM_FRAMES (2) consecutive outer-edge frames so a 1-frame
+    // grazing/dying pixel at the cut end of a black dash NEVER triggers a 180-deg pivot!
+    if (s.edgeLatchCount >= EDGE_LATCH_CONFIRM_FRAMES) {
+      if (s.exitDir != DIR_LEFT) s.exitFromCorner = false;
+      s.exitDir = DIR_LEFT;
+    }
     s.centerCleanStreak = 0;
   } else if (inRightZone && !inLeftZone) {
-    s.exitDir = DIR_RIGHT;
+    if (s.edgeLatchDir == DIR_RIGHT) {
+      if (s.edgeLatchCount < 255) s.edgeLatchCount++;
+    } else {
+      s.edgeLatchDir = DIR_RIGHT;
+      s.edgeLatchCount = 1;
+    }
+    if (s.edgeLatchCount >= EDGE_LATCH_CONFIRM_FRAMES) {
+      if (s.exitDir != DIR_RIGHT) s.exitFromCorner = false;
+      s.exitDir = DIR_RIGHT;
+    }
     s.centerCleanStreak = 0;
   } else if (inLeftZone && inRightZone) {
     // Wide blob touching both outer bounds: pause center clearing without flipping turn memory
+    s.edgeLatchCount = 0;
+    s.edgeLatchDir = DIR_CENTER;
     s.centerCleanStreak = 0;
   } else {
-    // Strictly inside center corridor [S5..S10]: NEVER flip DIR_LEFT <-> DIR_RIGHT here.
-    // Schmitt-trigger hysteresis: allow 1..4 active sensors (supports 15 mm Robotex lines
-    // as well as 20 mm Fibonacci lines) well-centered within +-CENTER_CLEAR_HALF_BAND.
-    if (f.pattern == PAT_LINE && f.activeCount >= 1 && f.activeCount <= 4 && f.span <= 4 &&
-        absDiffU16(trackedPos, LINE_CENTER_POSITION) <= CENTER_CLEAR_HALF_BAND) {
+    // Strictly inside central corridor [S3..S12] and |err| <= DASH_CENTER_HALF_BAND:
+    // NEVER latch or flip DIR_LEFT <-> DIR_RIGHT here.
+    s.edgeLatchCount = 0;
+    s.edgeLatchDir = DIR_CENTER;
+
+    // Dual-hysteresis clearing:
+    //  - Normal curve exit: clears quickly (CURVE_CLEAR_FRAMES = 6, +-2600, 1..6 sensors)
+    //    so curves right before dashed lines (Pist 1!) or slightly wide 5-sensor real lines
+    //    ALWAYS clear back to DIR_CENTER before hitting the white gap!
+    //  - Confirmed 90-deg arm / acute V-split: uses strict narrow hysteresis (CORNER_CLEAR_FRAMES = 24,
+    //    +-1200, 1..4 sensors) so merged wide acute V-tips NEVER wipe turn memory right before white.
+    const uint16_t clearBand = s.exitFromCorner ? CORNER_CLEAR_HALF_BAND : CURVE_CLEAR_HALF_BAND;
+    const uint8_t clearFrames = s.exitFromCorner ? CORNER_CLEAR_FRAMES : CURVE_CLEAR_FRAMES;
+    const uint8_t maxLineWidth = s.exitFromCorner ? 4 : 6;
+
+    if (f.pattern == PAT_LINE && f.activeCount >= 1 &&
+        f.activeCount <= maxLineWidth && f.span <= maxLineWidth &&
+        absDiffU16(trackedPos, LINE_CENTER_POSITION) <= clearBand) {
       if (s.centerCleanStreak < 255) s.centerCleanStreak++;
-      if (s.centerCleanStreak >= CENTER_CLEAR_FRAMES) {
+      if (s.centerCleanStreak >= clearFrames) {
         s.exitDir = DIR_CENTER;
+        s.exitFromCorner = false;
       }
     } else {
       s.centerCleanStreak = 0;
@@ -354,7 +427,10 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
   if (f.pattern == PAT_INTERSECTION) {
     s.mode = MODE_INTERSECTION;
     s.exitDir = DIR_CENTER;
-    s.centerCleanStreak = CENTER_CLEAR_FRAMES;
+    s.exitFromCorner = false;
+    s.edgeLatchCount = 0;
+    s.edgeLatchDir = DIR_CENTER;
+    s.centerCleanStreak = CORNER_CLEAR_FRAMES;
     s.reacquireCount = 0;
     s.cornerConfirmCount = 0;
     s.cornerConfirmDir = DIR_CENTER;
@@ -369,10 +445,10 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
   // 2) CURRENTLY IN INTERSECTION: stay straight until narrow outgoing line clears!
   // =========================================================================
   if (s.mode == MODE_INTERSECTION) {
-    // Only a narrow clean line (<= 5 active sensors, single cluster) exits an intersection.
+    // Only a clean single line (<= 6 active sensors, single cluster) exits an intersection.
     // Wide asymmetric trailing edges (e.g. tilted exit) are ignored so robot never swerves.
     const bool narrowExitLine =
-        (f.pattern == PAT_LINE && f.activeCount <= 5 && f.span <= 5);
+        (f.pattern == PAT_LINE && f.activeCount <= 6 && f.span <= 6);
 
     if (narrowExitLine) {
       if (s.reacquireCount > 0 &&
@@ -448,13 +524,29 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
       s.reacquireCount = 0;
     }
     s.reacquirePos = candPos;
-    if (s.reacquireCount < REACQUIRE_CONFIRM_FRAMES) s.reacquireCount++;
 
-    if (s.reacquireCount >= REACQUIRE_CONFIRM_FRAMES) {
+    // During straight dashed-line bridging, require extra confirmation frames (~3 ms)
+    // if a candidate appears only at the extreme outer edge (|err| > 4500), rejecting
+    // brief dust/side-marker specks while still catching a genuinely drifted continuation line.
+    uint8_t requiredConfirm = REACQUIRE_CONFIRM_FRAMES;
+    if (s.mode == MODE_DASH_STRAIGHT &&
+        absDiffU16(candPos, LINE_CENTER_POSITION) > DASH_REACQUIRE_CENTER_BAND) {
+      requiredConfirm = DASH_EDGE_REACQUIRE_FRAMES;
+    }
+
+    if (s.reacquireCount < requiredConfirm) s.reacquireCount++;
+
+    if (s.reacquireCount >= requiredConfirm) {
+      const bool wasPivot = (s.mode == MODE_TURN_LEFT || s.mode == MODE_TURN_RIGHT);
       s.mode = MODE_FOLLOW;
       s.reacquireCount = 0;
       s.cornerConfirmCount = 0;
       s.cornerConfirmDir = DIR_CENTER;
+      s.edgeLatchCount = 0;
+      s.edgeLatchDir = DIR_CENTER;
+      if (wasPivot) {
+        s.exitFromCorner = false;
+      }
       s.lastLinePos = candPos;
       s.hasLineHistory = true;
       updateExitMemory(s, f, candPos, cStart, cEnd);
@@ -521,6 +613,9 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
 
     // Immediately latch turn direction so even a fast overshoot onto white pivots correctly
     s.exitDir = armDir;
+    s.exitFromCorner = true;
+    s.edgeLatchCount = 0;
+    s.edgeLatchDir = DIR_CENTER;
     s.centerCleanStreak = 0;
 
     if (s.cornerConfirmCount >= CORNER_CONFIRM_FRAMES) {
@@ -543,8 +638,8 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
       return d;
     }
 
-    // Frames 1..2 of unilateral wide arm: hold steady on lastLinePos so a tilted
-    // + intersection entry cannot yank the robot sideways before the opposite wing hits!
+    // Frames 1..(CORNER_CONFIRM_FRAMES - 1) of unilateral wide arm: hold steady on lastLinePos
+    // so a tilted + intersection entry cannot yank the robot sideways before the opposite wing hits!
     d.mode = MODE_FOLLOW;
     d.targetPosition = s.lastLinePos;
     d.resetDerivative = true;
@@ -578,9 +673,15 @@ static inline TrackDecision trackLogicStep(TrackState &s, const SensorFrame &f) 
     }
     if (hasLeftBranch && !hasRightBranch) {
       s.exitDir = DIR_LEFT;
+      s.exitFromCorner = true;
+      s.edgeLatchCount = 0;
+      s.edgeLatchDir = DIR_CENTER;
       s.centerCleanStreak = 0;
     } else if (hasRightBranch && !hasLeftBranch) {
       s.exitDir = DIR_RIGHT;
+      s.exitFromCorner = true;
+      s.edgeLatchCount = 0;
+      s.edgeLatchDir = DIR_CENTER;
       s.centerCleanStreak = 0;
     }
   } else {

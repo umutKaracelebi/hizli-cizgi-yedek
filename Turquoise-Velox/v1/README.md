@@ -33,16 +33,16 @@ Arduino IDE'de bu klasördeki **`v1.ino`** dosyasını açtığınızda üst sek
 3. **Kalibrasyon (`calibrateSensors`):**
    - Robotu çizgi üzerinde 16 sensörün tamamı hem siyahı hem beyazı görecek biçimde birkaç kez sağa-sola gezdirin.
    - **Canlı LED geri bildirimi:** Tarama sırasında LED'ler yavaş (200 ms) yanıp söner; **16 sensörün tamamı** yüksek ve dengeli kontrastı yakaladığında LED'ler hızlı (70 ms) yanıp sönmeye geçer → artık hazırsınız!
-   - Bitirmek için **SW1 veya SW2**'ye basın (`confirmAnimation`).
+   - Bitirmek için **SW1 veya SW2**'ye basın; kalibrasyon kapısı geçtiğinde `confirmAnimation` oynar (başarısız kalibrasyonda sahte onay çakması yapılmaz).
    - **Kalibrasyon kapısı (`waitForValidCalibration`):** Herhangi bir sensör çizgiyi kaçırmışsa veya kontrast dengesizse LED0/LED1 sırayla yanıp söner ve koşu başlamaz; herhangi bir butona basarak doğrudan yeniden kalibrasyon yapabilirsiniz.
 4. **MEBSTART Akışı (`run`):**
    - **WAIT_IDLE:** D4 (GO) hattının 50 ms kesintisiz 5V (HIGH) bekleme seviyesinde olduğu doğrulanır.
-   - **ARMED:** LED0 500 ms arayla yanıp söner.
+   - **ARMED:** LED0 anında yanıp 500 ms arayla yanıp söner.
      - **`SW1`**: Hızı `-10 PWM` azaltır (`MIN_VELOCITY_PWM = 60`).
      - **`SW2`**: Hızı `+10 PWM` artırır (`MAX_VELOCITY_PWM = 250`). (Varsayılan başlangıç: `100 PWM`; 150 için 5 kez, 210 için 11 kez SW2).
    - **Kumanda 1. Basış (START — 0V LOW, 60 ms teyit) → PREVACUUM:**
-     - Tekerlekler `0` tutulurken emiş türbini 1000 ms boyunca `0 → IMPELLER_PWM (200)` rampalanır (LED2 hızlı çakar).
-     - Ön-vakum sırasında kumandadan **STOP (5V HIGH, 80 ms)** gelirse ön-vakum iptal edilir, sürücüler kapatılır ve tekrar **ARMED** durumuna dönülür.
+     - Tekerlek sürücüleri uykuda (`INH = 0`, 5V hattında gereksiz BTN9960LV uyandırma darbesi yok ve tekerlekler donanımsal olarak durgun) tutulurken emiş türbini 1000 ms boyunca `0 → IMPELLER_PWM (200)` rampalanır (LED2 hızlı çakar).
+     - Ön-vakum sırasında kumandadan **STOP (5V HIGH, 80 ms)** gelirse ön-vakum iptal edilir, türbin kapatılır ve tekrar **ARMED** durumuna dönülür.
      - Ön-vakum sırasında **SW1 + SW2** basılırsa anında kalıcı kilide geçilir.
    - **RUN (Otonom Koşu):**
      - Tüm 3 LED yanar. Tekerlekler 150 ms yumuşak kalkış rampasıyla başlar; türbin koşu boyunca kesintisiz tam güçte (`IMPELLER_PWM`) kalır.
@@ -60,13 +60,13 @@ Eski sürümlerdeki `15 ms` köşe köprüsü, `120 ms` kesik zamanlayıcısı, 
 | Sensör Durumu | Geometrik Koşul | Robot Davranışı |
 |---|---|---|
 | **Normal Çizgi (`PAT_LINE`)** | Tek küme (1–6 sensör, uç `S0` ve `S15` dahil!) | Sabit-nokta tam-sayı PD + diferansiyel koruyan motor karıştırma |
-| **Beyaz Boşluk — Merkezden Çıkış (`MODE_DASH_STRAIGHT`)** | Beyaza çıkmadan önce siyah çizgi yalnızca merkez koridordaydı (`S5..S10`, `±2200`) | **Hiçbir yere sapmadan tam düz devam** (`L = R = base`). Tek karelik gürültü elenir; 2 ardışık tutarlı karede tekrar PD'ye geçer |
-| **Beyaz Boşluk — Soldan / Sağdan Çıkış (`MODE_TURN_LEFT` / `RIGHT`)** | Beyaza çıkmadan önce çizgi merkezden sola (`S0..S4`) veya sağa (`S11..S15`), ya da 90°/V-köşe koluna kaymıştı | **0 ms gecikmesiz** anında dar eksenli pivot (`+outer / -inner`). Çizgi görüldüğü ilk karede dönüş frenlenir (aşım önlenir), 2. tutarlı karede türev sıfırlanarak PD'ye dönülür |
-| **90° L-Köşe Kolu (`PAT_CORNER_LEFT` / `RIGHT`)** | Yalnız tek taraf siyah (`S0..S8` veya `S7..S15`), karşı taraf tamamen beyaz | Kesişimle **asla karıştırılmaz**. 5 ardışık karede (3.75 ms) teyit edilip eğik `+` kesişim başlangıçları elenir; teyit sonrası hedef dış kenara kaydırılarak erken ve keskin dönüş başlatılır |
-| **Artı Kesişim / Loop Geçişi (`MODE_INTERSECTION`)** | Hem sol (`S0..S5 ≥ 2`) hem sağ (`S10..S15 ≥ 2`) siyah veya `≥ 13` sensör siyah | **Hiç sapmadan tam düz devam** (`L = R = base`). Eğik çıkıştaki tek taraflı artı kolu yoksayılır; dar çıkış çizgisi (`≤ 5` sensör) 2 kare görülünce **anında** (~1.5 ms) kilidi açar |
+| **Beyaz Boşluk — Merkezden Çıkış (`MODE_DASH_STRAIGHT`)** | Beyaza çıkmadan önce siyah çizgi merkez koridordaydı (`S3..S12`, `±3400` ≈ ±27 mm; normal viraj hafızası `±2600` içinde 6 karede / 4.5 ms'de ve 1–6 sensör genişliğinde temizlenir; tek karelik kesik-ucu paraziti reddedilir) | **Hiçbir yere sapmadan tam düz devam** (`L = R = base`). Tek karelik gürültü ve uç kenardaki kısa leke elenir (`4` kare uç teyidi); merkez bandında (`±4500`) 2 ardışık tutarlı karede tekrar PD'ye geçer |
+| **Beyaz Boşluk — Soldan / Sağdan Çıkış (`MODE_TURN_LEFT` / `RIGHT`)** | Beyaza çıkmadan önce çizgi dış kenara (`S0..S2` veya `S13..S15`, `2` ardışık kare) taşmış ya da 90°/V-köşe koluna girmişti | **0 ms gecikmesiz** anında dar eksenli pivot (`+outer / -inner`). Çizgi görüldüğü ilk karede dönüş frenlenir (aşım önlenir), 2. tutarlı karede türev sıfırlanarak PD'ye dönülür |
+| **90° L-Köşe Kolu (`PAT_CORNER_LEFT` / `RIGHT`)** | Yalnız tek dış kanat siyah (`S0..S11` veya `S4..S15`, karşı dış kanat tamamen beyaz) | Merkezden kaçık yaklaşılsa bile kesişimle **asla karıştırılmaz**. 5 ardışık karede (3.75 ms) teyit edilip eğik `+` kesişim başlangıçları elenir; teyit sonrası hedef dış kenara kaydırılarak erken ve keskin dönüş başlatılır |
+| **Artı Kesişim / Loop Geçişi (`MODE_INTERSECTION`)** | Her iki dış kanat birden (`S0..S3` VE `S12..S15`, `≥ 2` şer sensör) siyah veya `≥ 13` sensör siyah | **Hiç sapmadan tam düz devam** (`L = R = base`). Eğik çıkıştaki tek taraflı artı kolu yoksayılır; temiz çıkış çizgisi (`≤ 6` sensör) 2 kare görülünce **anında** (~1.5 ms) kilidi açar |
 | **Ayrık Çoklu Küme (`PAT_SPLIT`)** | Arada `≥ 2` beyaz sensörlü birden fazla siyah blok (ör. akut V-köşe yaklaşımı veya Fibonacci işaret karesi) | Önceki konuma en yakın küme pürüzsüz izlenir; yalnız yakınlaşan V-kolu (`≤ 4200` ≈ 33.6 mm) `exitDir` hafızasına işlenir — 40 mm uzaktaki Fibonacci 2×2 cm işaret kareleri ve komşu parkur çizgileri dönüş tetiklemez |
 
-*(Not: Yalnızca donanım güvenliği için mod-bazlı emniyet kesmeleri bulunur — düz beyaz kaçışta `500 ms`, tek yönlü pist-dışı pivotta `600 ms`, pist-dışı koyu zemin / takılı kesişimde `450 ms`, döngü kilitlenmesinde `20 ms` ve ADC arızasında anında kesme; bunlar normal sürüş manevralarını değiştirmez.)*
+*(Not: Yalnızca donanım güvenliği için mod-bazlı emniyet kesmeleri bulunur — düz beyaz kaçışta `500 ms`, tek yönlü pist-dışı pivotta `500 ms`, pist-dışı koyu zemin / takılı kesişimde `450 ms`, döngü kilitlenmesinde `20 ms` ve ADC arızasında anında kesme; bunlar normal sürüş manevralarını değiştirmez.)*
 
 ---
 
